@@ -735,13 +735,16 @@ def contig_stats(path):
 
 
 def candidate_names(stats, organelle, animal):
-    """The contigs nominated as an organelle's (module comment) of contig_stats' rows -> [name]."""
+    """The contigs nominated as an organelle's (module comment) of contig_stats' rows -> [name]. Since 2026-11-28 in
+    time linear in the contigs: until then the median's loop summed every contig's length again at each contig, and an
+    assembly of hundreds of thousands of contigs took hours on one core (the 2026-11-16 and 2026-11-28 builds' final
+    jobs, their last assemblies at one core each, the other cores idle)."""
     total = sum(n for _c, n, _g in stats)
     weighted = sorted((g, n) for _c, n, g in stats if n >= 1000)
-    median, seen = 0.0, 0
+    half, median, seen = sum(n for _g, n in weighted) / 2, 0.0, 0
     for g, n in weighted:  # the genome's GC: the length-weighted median of its contigs'
         seen += n
-        if seen >= sum(x for _g, x in weighted) / 2:
+        if seen >= half:
             median = g
             break
     if not total:
@@ -754,26 +757,39 @@ def candidate_names(stats, organelle, animal):
         chosen = [(g, c) for c, n, g in stats if lo <= n <= hi and g <= median - CANDIDATE_GC_DROP]
         if animal:
             alo, ahi = CANDIDATE_ANIMAL
-            chosen += [(g, c) for c, n, g in stats if alo <= n <= ahi and (g, c) not in chosen]
+            have = set(chosen)  # a set (since 2026-11-28; the list was searched for each contig)
+            chosen += [(g, c) for c, n, g in stats if alo <= n <= ahi and (g, c) not in have]
     return [c for _g, c in sorted(chosen)[:CANDIDATES]]
+
+
+def candidate_sets(path, organelles, animal):
+    """A genome's candidate contigs of each of organelles -> {organelle: [(name, organelle, sequence)]}, its FASTA read
+    twice whatever their number: its contigs' lengths and GC, then the candidates' sequences (since 2026-11-28; until
+    then twice for each organelle, four reads of a genome of up to CANDIDATE_GENOME bases where both were searched)."""
+    organelles = list(organelles)
+    if not organelles:
+        return {}
+    stats = contig_stats(path)
+    wanted = {o: set(candidate_names(stats, o, animal)) for o in organelles}
+    every = set().union(*wanted.values())
+    out, cur = [], None
+    if every:
+        with util.open_text(path) as fh:
+            for line in fh:
+                if line.startswith(">"):
+                    name = (line[1:].split() or [""])[0]
+                    cur = (name, []) if name in every else None
+                    if cur:
+                        out.append(cur)
+                elif cur is not None:
+                    cur[1].append(line.strip())
+    seqs = [(n, "".join(p).upper()) for n, p in out]
+    return {o: [(n, o, s) for n, s in seqs if n in wanted[o]] for o in organelles}
 
 
 def candidate_molecules(path, organelle, animal):
     """A genome's candidate contigs of an organelle -> [(name, organelle, sequence)]."""
-    wanted = set(candidate_names(contig_stats(path), organelle, animal))
-    if not wanted:
-        return []
-    out, cur = [], None
-    with util.open_text(path) as fh:
-        for line in fh:
-            if line.startswith(">"):
-                name = (line[1:].split() or [""])[0]
-                cur = (name, organelle, []) if name in wanted else None
-                if cur:
-                    out.append(cur)
-            elif cur is not None:
-                cur[2].append(line.strip())
-    return [(n, k, "".join(p).upper()) for n, k, p in out]
+    return candidate_sets(path, (organelle,), animal)[organelle]
 
 
 class Nearest:
@@ -1094,12 +1110,16 @@ def run_assembly(args):
         # (since 2026-11-15: one contig gave both)
         taken = {m[0] for m in molecules}
         rows = []
+        # the candidate contigs (since 2026-11-14) of each organelle the genome titles no molecule of, its FASTA read
+        # once for them all (candidate_sets; since 2026-11-28)
+        untitled = [k for k in KINDS if k in queries and not any(m[1] == k for m in molecules)]
+        nominees = candidate_sets(genome, untitled, animal) if untitled and genome and os.path.isfile(genome) else {}
         for organelle, kingdom in (("mitochondrion", "mito" if animal else "bac"), ("plastid", "bac")):
             if organelle not in queries:  # RefSeq's record taken, or none to hold
                 continue
             group, nominated = [m for m in molecules if m[1] == organelle], False
-            if not group and genome and os.path.isfile(genome):  # its candidate contigs (since 2026-11-14)
-                group, nominated = [m for m in candidate_molecules(genome, organelle, animal) if m[0] not in taken], True
+            if not group and organelle in nominees:
+                group, nominated = [m for m in nominees[organelle] if m[0] not in taken], True
                 candidates += len(group)
             found = nhmmer_genes(group, queries.get(organelle, []), nhmmer, threads)
             if not nominated:  # barrnap's bacterial models on a nuclear contig call a contaminant's 16S an organelle's

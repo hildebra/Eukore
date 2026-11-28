@@ -68,6 +68,52 @@ class SharedResultsTest(unittest.TestCase):
                                                lambda i: os.path.isfile(os.path.join(tmp, f"{i}.done")), poll=0.1))
             self.assertEqual(got, [("a", 1, None), ("b", 1, None)])
 
+    def test_items_made_elsewhere_are_said_beside_this_nodes_own(self):
+        # since 2026-11-28 the items other nodes hold are looked at while this node's own tasks run (until then once
+        # they had all ended: the helpers' work not counted for hours behind this node's last long tasks)
+        with tempfile.TemporaryDirectory() as tmp:
+            held = genomes.claim_file(os.path.join(tmp, ".b.claim"))  # a helper's
+            mine, notes = threading.Event(), []
+
+            def slow(item):  # this node's own long task
+                if item == "a":
+                    mine.wait(10)
+                return task(tmp, item)
+
+            def helper():
+                with open(os.path.join(tmp, "b.done"), "w") as fh:
+                    fh.write("helper\n")
+                os.remove(held)
+            threading.Timer(0.3, helper).start()
+            with thread_pool(2) as pool:
+                results = qc.shared_results(pool, slow, ["a", "b"], lambda i: i,
+                                            lambda i: os.path.isfile(os.path.join(tmp, f"{i}.done")),
+                                            progress=types.SimpleNamespace(tick=notes.append), poll=0.1)
+                first = next(results)
+                mine.set()
+                rest = list(results)
+            self.assertEqual((first, rest), (("b", qc.ELSEWHERE, None), [("a", 1, None)]))
+            self.assertIn(", 1 running here; 1 held by other nodes", notes)  # not the workers' count
+
+    def test_a_dead_helpers_item_is_made_beside_this_nodes_own(self):
+        # once every item has gone to the pool, a free worker takes over an item whose helper died
+        with tempfile.TemporaryDirectory() as tmp:
+            held = genomes.claim_file(os.path.join(tmp, ".b.claim"))
+            threading.Timer(0.3, os.remove, (held,)).start()  # the helper gone, its item not made
+            mine = threading.Event()
+
+            def slow(item):
+                if item == "a":
+                    mine.wait(10)
+                return task(tmp, item)
+            with thread_pool(2) as pool:
+                results = qc.shared_results(pool, slow, ["a", "b"], lambda i: i,
+                                            lambda i: os.path.isfile(os.path.join(tmp, f"{i}.done")), poll=0.1)
+                first = next(results)
+                mine.set()
+                rest = list(results)
+            self.assertEqual((first, rest), (("b", 1, None), [("a", 1, None)]))
+
     def test_without_wait_another_nodes_item_is_left(self):
         # a SLURM array's tasks: another task's genome is left to it, as before
         with tempfile.TemporaryDirectory() as tmp:

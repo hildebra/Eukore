@@ -16,6 +16,7 @@ import os
 import random
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -50,6 +51,11 @@ def gbff_record(accession, seq, taxid, organelle_name, features):
 def random_seq(n, seed):
     rng = random.Random(seed)
     return "".join(rng.choice("ACGT") for _ in range(n))
+
+
+def sets_of(candidates):
+    """organelle.candidate_sets' stand-in of a stand-in of one organelle's candidates (genome, kind, animal)."""
+    return lambda genome, kinds, animal: {k: candidates(genome, k, animal) for k in kinds}
 
 
 HUMAN_MT = random_seq(3000, 1)
@@ -211,6 +217,36 @@ class CandidateTest(unittest.TestCase):
                              [f"chr{i}" for i in range(6)])  # a plastome's length: searched, they hold no gene
             got = organelle.candidate_molecules(path, "mitochondrion", False)
             self.assertEqual([(n, k, len(s)) for n, k, s in got], [("ctg_mito", "mitochondrion", 40_000)])
+            # both organelles' candidates of one reading's two passes (since 2026-11-28: two passes each)
+            from unittest import mock  # noqa: PLC0415
+            with mock.patch.object(organelle.util, "open_text", wraps=organelle.util.open_text) as opened:
+                both = organelle.candidate_sets(path, organelle.KINDS, False)
+            self.assertEqual(opened.call_count, 2)
+            self.assertEqual(both, {k: organelle.candidate_molecules(path, k, False) for k in organelle.KINDS})
+            self.assertEqual(organelle.candidate_sets(path, (), False), {})
+
+    def test_many_contigs_nominated_in_linear_time(self):
+        # since 2026-11-28: the median's loop summed every contig's length at each contig (hours on one core for an
+        # assembly of hundreds of thousands of contigs); 200,000 contigs took ~10^10 additions, now 200,000
+        rnd = random.Random(5)
+        stats = [(f"c{i}", rnd.randrange(1000, 300_000), rnd.uniform(0.2, 0.6)) for i in range(200_000)]
+        began = time.time()
+        for kind, animal in (("mitochondrion", True), ("plastid", False)):
+            got = organelle.candidate_names(stats, kind, animal)
+            self.assertEqual(len(got), organelle.CANDIDATES)
+        self.assertLess(time.time() - began, 10)
+        # the median as before: the length-weighted median of the contigs of 1,000 bases or more
+        weighted = sorted((g, n) for _c, n, g in stats)
+        half, seen, median = sum(n for _g, n in weighted) / 2, 0, None
+        for g, n in weighted:
+            seen += n
+            if seen >= half:
+                median = g
+                break
+        lo, hi = organelle.CANDIDATE_MITO
+        want = sorted((g, c) for c, n, g in stats if lo <= n <= hi and g <= median - organelle.CANDIDATE_GC_DROP)
+        self.assertEqual(organelle.candidate_names(stats, "mitochondrion", False),
+                         [c for _g, c in want[:organelle.CANDIDATES]])
 
     def test_a_candidates_genes_need_a_coding_gene(self):
         # since 2026-11-15 (the audit's O1): of candidate contigs, only those holding a protein-coding gene of the
@@ -235,7 +271,7 @@ class CandidateTest(unittest.TestCase):
             with gzip.open(path, "wt") as fh:
                 fh.write(f">c1 a nuclear contig\n{random_seq(500, 5)}\n")
             candidates = lambda _g, kind, _a: [("ctgA", kind, "ACGT" * 10), ("ctgB", kind, "ACGT" * 10)]  # noqa: E731
-            with mock.patch.object(organelle, "candidate_molecules", side_effect=candidates), \
+            with mock.patch.object(organelle, "candidate_sets", side_effect=sets_of(candidates)), \
                     mock.patch.object(organelle, "nhmmer_genes", side_effect=nhmmer), \
                     mock.patch.object(organelle, "barrnap_genes", side_effect=AssertionError("barrnap on candidates")):
                 args = (YEAST, path, out, False, {"mitochondrion": [], "plastid": []}, "barrnap", "nhmmer", 1, {}, {},
@@ -279,8 +315,8 @@ class CandidateTest(unittest.TestCase):
             path, out = os.path.join(tmp, "g.fna.gz"), os.path.join(tmp, title.replace(" ", "_"), "a.tsv")
             with gzip.open(path, "wt") as fh:
                 fh.write(f">{plastome} {title}\n{random_seq(500, 6)}\n>c1 a nuclear contig\n{random_seq(500, 5)}\n")
-            with mock.patch.object(organelle, "candidate_molecules",
-                                   side_effect=candidates if mito else lambda *a: candidates(*a)[:1]), \
+            with mock.patch.object(organelle, "candidate_sets",
+                                   side_effect=sets_of(candidates if mito else lambda *a: candidates(*a)[:1])), \
                     mock.patch.object(organelle, "nhmmer_genes", side_effect=nhmmer), \
                     mock.patch.object(organelle, "barrnap_genes", return_value={}):
                 args = (YEAST, path, out, False, {k: [] for k in queries}, "barrnap", "nhmmer", 1, {}, {}, None, path,

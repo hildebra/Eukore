@@ -841,31 +841,50 @@ def run_task(run, args, item):
 
 def shared_results(pool, task, items, key_of, finished, wait=True, progress=None, note=lambda: "", poll=None):
     """util.unordered's results of task over items in pool, the items other nodes hold (a result ELSEWHERE, and not
-    finished(item)) awaited where wait: each tried again every `poll` seconds (default PASS_POLL; a dead node's claim
-    taken over by the task, claim_file), till it is made here or finished -> the results, ELSEWHERE for an item
-    another node made. Without wait, as util.unordered (a SLURM array's tasks: another task's genome is left to it)."""
+    finished(item)) awaited where wait: looked at every `poll` seconds (default PASS_POLL), each said as it is
+    finished, and once every item has gone to the pool tried again on the workers free (a dead node's claim taken over
+    by the task, claim_file; an item a node failed made here) -> the results, ELSEWHERE for an item another node made.
+    With wait, a tick's note says the tasks running here and the items other nodes hold (not note()'s). Without wait,
+    as util.unordered (a SLURM array's tasks: another task's genome is left to it).
+
+    Since 2026-11-28 the items other nodes hold are looked at while this node's own tasks run. Until then they were
+    looked at once every task of this node had ended: the 2026-11-28 build's final job said 915 of 2,944 assemblies'
+    organelle genes searched, 2,029 left, its time left growing, for two hours while its 20 helpers made them; 41 of its
+    60 cores had no task left beside its last long ones, though its tick said `60 running`."""
     poll = PASS_POLL if poll is None else poll
+    if not wait:
+        yield from util.unordered(pool, task, items, progress, note)
+        return
     by_key = {key_of(i): i for i in items}
-    pending = []
-    for result in util.unordered(pool, task, items, progress, note):
-        if wait and result[1] == ELSEWHERE and not finished(by_key[result[0]]):
-            pending.append(by_key[result[0]])
-            continue
-        yield result
-    while pending:
-        if progress is not None:
-            progress.tick(f"; {len(pending):,} run by other nodes")
-        time.sleep(poll)
-        again = []
-        for item in pending:
-            if finished(item):
-                yield key_of(item), ELSEWHERE, None
-            else:
-                again.append(item)
-        pending = []
-        for result in util.unordered(pool, task, again, progress, note):
+    fresh, held, running = collections.deque(items), {}, {}  # held: key -> item; running: future -> key
+    looked = time.time()
+    while fresh or held or running:
+        room = 2 * pool.size - len(running)  # util.unordered's: twice the workers submitted at a time
+        while fresh and room > 0:
+            item = fresh.popleft()
+            running[pool.submit(task, item)] = key_of(item)
+            room -= 1
+        if held and time.time() - looked >= poll:
+            looked = time.time()
+            for key in [k for k, item in held.items() if finished(item)]:
+                del held[key]
+                yield key, ELSEWHERE, None
+            for key in [] if fresh else list(held)[:max(0, room)]:
+                running[pool.submit(task, held.pop(key))] = key
+        due = max(0.0, looked + poll - time.time()) if held else poll
+        if running:
+            done, _rest = concurrent.futures.wait(running, timeout=due, return_when=concurrent.futures.FIRST_COMPLETED)
+        else:  # nothing of this node's left: the items other nodes hold looked at again when due
+            done = ()
+            time.sleep(due)
+        if not done and progress is not None:
+            progress.tick(f", {min(len(running), pool.size):,} running here"
+                          + (f"; {len(held):,} held by other nodes" if held else ""))
+        for future in done:
+            running.pop(future)
+            result = future.result()
             if result[1] == ELSEWHERE and not finished(by_key[result[0]]):
-                pending.append(by_key[result[0]])
+                held[result[0]] = by_key[result[0]]
             else:
                 yield result
 
