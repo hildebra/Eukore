@@ -140,6 +140,10 @@ STEPS = {
     # MAJOR; the package's manifest names it). MAJOR raised where the screen's rules change.
     # 1.0 (2026-11-19): versioned here (refscreen.VERSION).
     "reference_screen": "1.0",
+    # The prokaryote screen's index of GTDB's sketches (prokaryote_screen.index: SOURCES/prokaryote_screen/state.json's
+    # `version`, with the sketches' file). MAJOR raised where the index' layout or the hashes it drops change.
+    # 1.0 (2026-11-28): new.
+    "prokaryote_screen_index": "1.0",
 }
 
 

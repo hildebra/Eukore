@@ -96,7 +96,7 @@ python3 -m unittest discover -s tests -t tests      # ~80 tests with stand-in to
 
 | | |
 |---|---|
-| sources (`WORK/sources`) | ~4.4 GB: NCBI's assembly tables, taxdump, FCS-GX and ANI reports; BUSCO's eukaryota_odb12; EUKARYOME 2.1; ROD v1.2; RefSeq's organelle genomes (~2.2 GB); PR2; KSGP (243 MB); since 0.2 Rfam's SSU model (1 MB), SILVA 138.2 SSU NR99 (201 MB), UNITE 10.0 (50 MB), Open Tree Taxonomy 3.7.3 (111 MB), ENA's list of TSA sets (2 MB) |
+| sources (`WORK/sources`) | ~8.4 GB (since 2026-11-28 with GTDB r226's sketches and metadata, ~4 GB, `prokaryote_screen/`): NCBI's assembly tables, taxdump, FCS-GX and ANI reports; BUSCO's eukaryota_odb12; EUKARYOME 2.1; ROD v1.2; RefSeq's organelle genomes (~2.2 GB); PR2; KSGP (243 MB); since 0.2 Rfam's SSU model (1 MB), SILVA 138.2 SSU NR99 (201 MB), UNITE 10.0 (50 MB), Open Tree Taxonomy 3.7.3 (111 MB), ENA's list of TSA sets (2 MB) |
 | genomes, fungi and protozoa | 8,772 species, ~135 GB gzipped (445 Gb of sequence) |
 | genomes, all six groups | 29,114 species, ~6.5 TB gzipped (21.6 Tb); fetched and pruned as the build goes |
 | transcriptomes (since 0.2) | ~5,000 species without a genome, 341 Gb of transcripts (ENA's TSA sets, 2026-11); `--no_tsa` skips them |
@@ -140,6 +140,15 @@ python3 eukore_build.py --build_dir WORK --out OUT --stage package --groups fung
 
 # only the release again (the website's data, the downloads) of a finished package
 python3 eukore_build.py --build_dir WORK --out OUT --stage release --version 2026.11 -t 64
+
+# a finished package (of format 7) given format 8's files in place: protal's genome sketch, the copies' prokaryote
+# screen, the species pairs (since 2026-11-28; eukore/amend.py). First, on a node with internet, GTDB's sketches and
+# the package's genomes the prune deleted (the sketch reads them; ~5.5 TB for every eukaryote at --keep_gb 1000) ...
+python3 eukore_build.py --build_dir WORK --out OUT --stage amend --version 2026.11 --amend_fetch --downloads 12
+# ... then on a compute node (~37 GB for protal sketch); --keep_gb prunes the genomes again after, as the package stage
+python3 eukore_build.py --build_dir WORK --out OUT --stage amend --version 2026.11 -t 92 --protal .../protal \
+    --keep_gb 1000
+# (tools/eukore.sh amend submits both, the second after the first)
 ```
 
 Give every stage the same `--build_dir`, `--out`, `--genomes`, `--sources`, `--groups` and `--species`: each stage plans the same
@@ -458,6 +467,16 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
     isolates not merged left to review (`metadata/species_merges.tsv`). A merge into a species whose genome is not done
     or whose copies are left out is undone, said in the log;
   - checks the copies across species;
+  - since 2026-11-28 (format 8), unless `--no_prokaryote_screen` or without GTDB's sketches (the fetch stage's) or
+    sourmash: screens each copy's window (its contig 50 kb either side, the run's `windows.fna.gz`) against GTDB r226's
+    species representatives (`eukore/prokaryote_screen.py`: their sourmash sketches, k 31, scaled 1,000, indexed once
+    into `SOURCES/prokaryote_screen/`, ~6 GB of sorted hashes read memory-mapped by every reader of the genomes): a copy
+    whose window one GTDB genome holds 10% or more of (and 2 hashes or more) is `low`, flagged `prokaryote`, its GTDB
+    genome and taxon in `busco/copies.tsv`'s `prokaryote` and `prokaryote_screen.tsv`;
+  - since 2026-11-28 (format 8), unless `--no_species_pairs`: lists the species pairs whose copies are 98% alike or
+    more at the median shared locus, across genera, from the checks' own identities (`eukore/species_pairs.py`), with
+    their genomes' ANI (the sketches), what NCBI's, Open Tree's and EUKARYOME's taxonomies say of them and which to
+    keep (`metadata/species_pairs.tsv`);
   - since 0.2: aligns the copies' proteins to BUSCO's HMMs (hmmalign, `-t` loci at once; cached in `WORK/align`), places their introns,
     checks each genome's genetic code;
   - annotates the published rRNA reads (barrnap and ITSx over `-t` threads, 250 reads a batch);
@@ -493,14 +512,14 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
 | `--out DIR` | required | where `Eukore_<version>/`, `release/` and `genomes/` (unless `--genomes`) go |
 | `--genomes DIR` | `OUT/genomes` | the genomes' folder: the fetch stage downloads each species' genome, its gene models and NCBI's assembly report into it, the process stage reads them from it, the package stage cuts it back to `--keep_gb`; the same for every stage (since 2026-11-09) |
 | `--sources DIR` | `WORK/sources` | the sources' folder: the fetch stage downloads into it what every other stage reads (NCBI's taxonomy and assembly tables, BUSCO's dataset, the marker set, the references' files); a folder of its own keeps them on a file system that keeps its files while WORK is elsewhere, e.g. on scratch. Builds may share it: a fetch takes its lock there too, one at a time. A moved folder serves as it was. A stage other than fetch stops at once without it (its `taxdump.tar.gz`); the same for every stage (since 2026-11-11) |
-| `--stage` | `all` | `fetch`, `process`, `package` or `all` (the three in turn); stages that follow one another, with commas: `process,package`, `fetch,process` (one run, one plan; since 2026-11-10); `release`: `OUT/release/` again of a finished `OUT/Eukore_<version>/` (since 2026-11-09) |
+| `--stage` | `all` | `fetch`, `process`, `package` or `all` (the three in turn); stages that follow one another, with commas: `process,package`, `fetch,process` (one run, one plan; since 2026-11-10); `release`: `OUT/release/` again of a finished `OUT/Eukore_<version>/` (since 2026-11-09); `amend`: a finished `OUT/Eukore_<version>/` given format 8's files in place, protal's genome sketch (`--protal`), the copies' prokaryote screen and the species pairs, its manifest written anew, then `OUT/release/` (since 2026-11-28; `--amend_fetch` first, on a node with internet) |
 | `--genomes_only` | | with `--stage process`: run the genomes, then the passes that take one genome at a time under its claim (since 2026-11-10: the backfill, the assembly metadata, the done folders' packing; since 2026-11-11 the organelle genes and the gene models' comparison, without fetching), and stop; the passes over all genomes (intraspecific panel, gene models to fetch) and what the runs left to a run without it after them all (`--stage process,package`: it waits for the genomes other runs still hold, runs what they left, then makes the passes and the package); for several runs on one WORK, e.g. a SLURM array ([A full build](#a-full-build-in-three-stages), `tools/eukore.sh`; since 2026-11-09). Since 2026-11-16 a run that found no genome left to run writes `WORK/process.nothing_left` with a digest of the steps' MAJORs ([since 2026-11-19](#when-a-step-runs-again-the-steps-versions); the code's text until then), options (but threads and the like), sources and genomes folder; a later run with the same digest ends within seconds, before reading the taxonomy (an array's tasks started after the work was done) |
 | `--done_folders` | | keep each genome's results as a folder of 8-14 small files (`WORK/done/<accession>/`, as every build before 2026-11-10) rather than one file (`WORK/done/<accession>.zip`, the default: for all eukaryotes some 30,000 files in place of 300,000 in 30,000 folders on the shared file system). Either way a WORK holding the other form is read as it is; without this flag the process stage packs the folders it finds |
 | `--no_release` | | the package stage writes no `OUT/release/` (the website's data and the downloads, a second copy of the package: since 2026-11-09 written last by default) |
 | `--groups` | all six | NCBI's assembly groups: `fungi`, `protozoa`, `plant`, `invertebrate`, `vertebrate_mammalian`, `vertebrate_other` (comma-separated) |
 | `--species` | | a trial: only the species inside these NCBI taxids' clades (comma-separated, or a file of one per line) |
 | `--loci FILE` | every BUSCO | call only these BUSCOs (one per line, or a loci table's first column): a quicker trial |
-| `--version` | `YYYY.MM` of today | the package's version, in its folder's name (Eukore's own version, 0.2.7, is in the manifest's `eukore`) |
+| `--version` | `YYYY.MM` of today | the package's version, in its folder's name (Eukore's own version, 0.2.8, is in the manifest's `eukore`) |
 | `-V` | | print Eukore's own version and exit |
 | `--keep_gb` | none: no genome deleted | the genomes kept in `OUT/genomes`, GB: cut back to it before the package is written (its `genomes.tsv` says which are kept); with it, a superseded assembly's genome file is deleted once the new one is done too; the rRNA donors and the intraspecific panel's assemblies are pruned with the rest (since 2026-11-16) (until 2026-11-08 the default was 1000) |
 | `-t`, `--threads` | 8 | threads in all; since 2026-11-09 also those that compress every `.gz` file the build writes (BGZF: the package's and the release's at level 9, the work folder's at 6) |
@@ -517,6 +536,9 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
 | `--no_midori2` | fetched | no MIDORI2 (since 2026-11-14 the fetch stage takes its newest release from Zenodo) |
 | `--sourmash PATH`, `--no_sketches` | `sourmash` on the PATH | sourmash, which sketches each genome before the prune (`metadata/sketches.zip`); without sketches no same-species merge |
 | `--no_species_merge` | merged | no same-species merge (since 2026-11-20: an isolate-named species whose genome is 95% ANI or more to a named species' of its genus, 70% or more of it held there, is filed under that species; named pairs and hybrids left to review; `metadata/species_merges.tsv`, `eukore/same_species.py`): every NCBI species its own, as before |
+| `--no_prokaryote_screen` | screened | no prokaryote screen of the copies' windows (since 2026-11-28: GTDB r226's species representatives' sourmash sketches, ~3.7 GB, and metadata, ~230 MB, which the fetch stage downloads into `SOURCES/prokaryote_screen/`; `busco/copies.tsv`'s `prokaryote`, `prokaryote_screen.tsv`); also no such download |
+| `--no_species_pairs` | listed | no species pairs table (since 2026-11-28: `metadata/species_pairs.tsv`, the pairs whose copies are 98% alike or more across genera) |
+| `--amend_fetch` | | with `--stage amend`: only GTDB's sketches and the package's genomes protal's sketch takes that are not in `--genomes` (the prune deleted them) fetched, `--downloads` at a time: a download node's job before `--stage amend` itself |
 | `--protal BIN` | none made | protal, which makes its genome sketch of the package's species before the prune (`metadata/protal_sketch.bin`, which protal's database builds merge into their own sketch; since 2026-11-19), in the release a download of its own (`Eukore_<version>_protal_sketch.bin`); not looked for on the PATH |
 | `--protal_sketch_kmers N` | 5000 | the protal sketch's entries for a species whose genome is `--protal_sketch_mb` Mb, growing with its genome's size to the power `--protal_sketch_exponent`, at least N, no upper bound (`protal sketch --kmers`, `--kmers_min`): by default 6,600 for a genome of 12 Mb, 16,700 for 500 Mb, 26,200 for 3 Gb; for all eukaryotes (33,341 species) ~490 M entries, ~5.9 GB, ~37 GB of memory while protal sketch runs. protal's database build takes them all |
 | `--protal_sketch_mb MB` | 4 | the genome size, Mb, that has `--protal_sketch_kmers` entries (`protal sketch --kmers_mb`): a prokaryote's |
@@ -626,6 +648,7 @@ the organelle searches' thresholds), a changed value makes its results again as 
 | `organelle` | 5.0 | RefSeq's parsed organelle genes, `WORK/organelle/refseq_*`, and each assembly's search |
 | `organelle_candidates`, `organelle_one` | 1.0 | an assembly's search of its candidate contigs, and of one organelle a molecule |
 | `midori2_choice`, `reference_screen` | 1.0 | the MIDORI2 records screened and the screen's result, `WORK/reference_screen/<key>/` |
+| `prokaryote_screen_index` | 1.0 | the prokaryote screen's index of GTDB's sketches, `SOURCES/prokaryote_screen/` (its `state.json`'s `version`) |
 
 A step that had no version before 2026-11-19 (`protein_rows`, `ssu_models`, `ssu_regions`) takes its MAJOR into
 its files' names from 2 on (`.v2`), so that its results kept until then stay good at 1. The steps whose results are
@@ -712,4 +735,8 @@ It takes protal's 30 BUSCOs (`--eukdb_loci` others), names the species by its KS
 Since 2026-11-19 a package built with `--protal` holds `metadata/protal_sketch.bin`, protal's genome sketch of its
 species, keyed by `genomes.tsv`'s accessions, which protal's database build merges into its own sketch (a subset: its
 smallest hashes), so that the eukaryote genomes are read once per Eukore release.
+Since 2026-11-28 (format 8) the package also says which copies are a bacterium's (`busco/copies.tsv`'s `prokaryote`,
+`low`; `prokaryote_screen.tsv`) and which species pairs are near-identical, with which to keep
+(`metadata/species_pairs.tsv`); a package of format 7, protal's sketch missing, is given all three in place by
+`--stage amend` (`tools/eukore.sh amend`), which re-fetches the genomes the prune deleted for the sketch.
 protal's `docs/databases.md` describes it.

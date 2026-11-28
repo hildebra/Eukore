@@ -36,7 +36,7 @@ Eukore is two things:
 
 It is made for tools that detect and profile eukaryotes in metagenomes (protal reads it as its only source of
 eukaryote marker genes, rRNA and names), and for anyone needing clean eukaryote marker genes: phylogenetics, primer
-design, barcoding, contamination screens. Eukore's version is 0.2.6 (package format 7); it was named EUKDB until
+design, barcoding, contamination screens. Eukore's version is 0.2.8 (package format 8); it was named EUKDB until
 2026-11-06.
 
 <p align="center">
@@ -50,7 +50,7 @@ design, barcoding, contamination screens. Eukore's version is 0.2.6 (package for
 28S), the organelle barcodes (COI, CYTB, 12S, 16S, rbcL, matK, ...), which primer pairs amplify it, its names in
 seven taxonomies, and how far each sequence can be trusted.
 
-**Taken in** (Eukore 0.2.6, format 7):
+**Taken in** (Eukore 0.2.8, format 8):
 - **Genomes**: one assembly per NCBI species of GenBank's six eukaryote divisions (fungi, protists, plants,
   invertebrates, vertebrates), the best by NCBI's flags, its FCS-GX and ANI reports, RefSeq status, level and
   contiguity; TOGA2's vertebrate assemblies NCBI lacks; for a species without a genome, its INSDC transcriptome (TSA,
@@ -108,7 +108,7 @@ the reasons for it.
 | **assembly metadata** | its genome's size, contiguity, gaps, GC and its spread, soft-masking, CpG, duplicates, telomeres, organelle molecules, tetranucleotides, a sourmash sketch; NCBI's own summary | measured while the genome is on disk, before the build deletes it | in the package's `metadata/` |
 | **taxonomy** | NCBI's lineage (and with its empty ranks filled), supergroup (Obazoa, TSAR, ...) and group; its complete EUKARYOME lineage in one EUKARYOME tree free of homonyms, as every record's and organelle gene's (format 7); its lineage in PR2, KSGP, SILVA, UNITE and MIDORI2; each rRNA record's PR2 and KSGP records (`taxonomy/links.tsv`); its Open Tree, GBIF, WoRMS, IRMNG, UNITE SH (and BOLD BIN) ids; its genome's type material | NCBI's taxdump, cut to the package; EUKARYOME 2.1's classification | tied to no GTDB release |
 | **barcode gap** | for a panel of 133 well-sampled species, each marker's variation within the species beside its distance to the nearest other species | up to 3 further assemblies of each (other strains) | `intraspecific/` |
-| **checks** | per copy and record: own-species agreement (the owner of a sequence two clades' genomes share told), 99% collapses, length outliers, contig ends, assembly gaps, coding sequences against the proteins confirmed, tiara's and FCS-GX's contamination screens, an rRNA chimera screen, each 18S a nucleus', the published reads' audit, MIDORI2's reference screen; a `high`/`unverified`/`medium`/`low` tier with its reasons; per genome a tier (`genome`, `draft`, `transcriptome`, `poor`, `partial`, `contaminated`) by its clade's expected BUSCOs | Eukore's checks across species | flagged, never silently dropped |
+| **checks** | per copy and record: own-species agreement (the owner of a sequence two clades' genomes share told), 99% collapses, length outliers, contig ends, assembly gaps, coding sequences against the proteins confirmed, a prokaryote screen of each copy's contig against GTDB's genomes (format 8), tiara's and FCS-GX's contamination screens, an rRNA chimera screen, each 18S a nucleus', the published reads' audit, MIDORI2's reference screen; a `high`/`unverified`/`medium`/`low` tier with its reasons; per genome a tier (`genome`, `draft`, `transcriptome`, `poor`, `partial`, `contaminated`) by its clade's expected BUSCOs | Eukore's checks across species | flagged, never silently dropped |
 | **benchmarks** | completeness, agreement with OrthoDB's gene models, marker resolution, rRNA completeness, naming, primer coverage, the barcode gap, run time | measured by each build | in the package's `benchmarks/` |
 
 A species is in the package by its genome (`species.tsv`'s `source`: an NCBI or TOGA2 assembly, `tsa` a
@@ -118,7 +118,7 @@ published 18S, MIDORI2's genes) holds 328,262: 33,460 with a genome, 50,667 by r
 organelle genes alone, most of those a mitochondrial barcode gene.
 
 A package is plain TSV and gzipped FASTA with a `manifest.json` of checksums; its format is
-[docs/FORMAT.md](docs/FORMAT.md) (format 7). Every `.gz` file is BGZF (blocked gzip, since 2026-11-09): any gzip
+[docs/FORMAT.md](docs/FORMAT.md) (format 8). Every `.gz` file is BGZF (blocked gzip, since 2026-11-09): any gzip
 reader reads it, `bgzip -d -@` decompresses it on many threads.
 
 ```
@@ -417,6 +417,13 @@ package's typical use; `--read_low` keeps them), so its next numbers will differ
   Not yet run on a full build: the changes of 2026-11-17 (a copy's first 5,000 bases compared across species; the
   helpers at the search with the fewest parts left; the rRNA part screen's four parts at once); tiara, VEuPathDB's
   annotations (no key) and KSGP 5.2 were in neither build.
+- **0.2.8, package format 8** (2026-11-28, not run on a full build yet): three fixes for false calls protal's training
+  run (r226 v44) traced to the package: each copy's window screened against GTDB r226's species representatives (a
+  copy on a contaminant's contig `low`, flagged `prokaryote`, its GTDB genome and taxon given:
+  `prokaryote_screen.tsv`); the species pairs whose copies are near-identical across genera, with the genomes' ANI,
+  what NCBI's, Open Tree's and EUKARYOME's taxonomies say and which to keep (`metadata/species_pairs.tsv`); and
+  `--stage amend` (`tools/eukore.sh amend`), which gives a finished package of format 7 these files and protal's
+  genome sketch in place, the genomes the prune deleted fetched again for the sketch.
 - **Changes by format**: [docs/FORMAT.md](docs/FORMAT.md#changes). Format 6 (2026-11-09) brought the four confidence
   tiers, checked coding sequences, a Duplicated locus' copy chosen by lineage, the owner of a shared sequence, the
   18S checked to be a nucleus'.

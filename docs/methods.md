@@ -935,3 +935,82 @@ EUKARYOME's one tree, whose higher taxa are one name each.
   reclassification and keeps as EUKARYOME has them: the geometrid Phigalia under Elachistidae, the scarab Heteronyx
   under the wasps' Pompilidae, the skipper Psolos under Nymphalidae, the jumping spider Tasa under Anyphaenidae (one
   to six species each).
+
+## The prokaryote screen and the species pairs, format 8 (since 2026-11-28)
+
+protal's training run on simulated metagenomes (r226 v44; protal knows each read's source genome) traced two thirds of
+its eukaryote false positives to the package: 16-19% to bacterial reads aligning at 99-100% to eukaryote-only BUSCO
+copies (one such read was enough for protal to call the eukaryote), 43-48% to reads of one species aligning at ~99%
+to a species of another genus. Eukore 0.2.8 makes both visible in the package; protal decides what to do with them.
+
+**The prokaryote screen** (`eukore/prokaryote_screen.py`). In a contaminated assembly the copy called for a BUSCO
+can be a bacterium's homologue on a contaminant contig: the checks across species cannot see it, as no prokaryote
+holds a copy of these loci in the package, and tiara and FCS-GX, the screens of the windows, did not run on the
+cluster (tiara's environment; FCS-GX's ~470 GB database). Each copy's window (its contig 50 kb either side, kept in
+`WORK/done` after the prune) is hashed as sourmash hashes (k 31, the scale of GTDB's published sketches, 1 in 1,000
+k-mers) and looked up in an index of GTDB r226's 143,384 species representatives' sketches (sorted hashes and each
+one's genome, ~6 GB, read memory-mapped). Two genomes at ANI a share a^31 of their k-mers (95%: 0.20, 99%: 0.73); a
+eukaryote's DNA shares none with a bacterium's by chance, nor a eukaryote gene with its prokaryote homologue (50-70%
+alike: such copies stay, the decision of 2026-11-05). A copy is flagged (`low`, `prokaryote`) where one GTDB genome
+holds 10% or more of its window's hashes (2 at least): the window is that genome's DNA, or its species', at 93% ANI or
+more over the whole window. In a window of four hashes or fewer (a contig or transcript of a few kb) half of them
+suffice. A low-complexity k-mer (a run of one to six bases, fewer than 12 distinct triplets: `CAAA..A`) and a hash
+GTDB genomes of more than three phyla hold (conserved rRNA and tRNA k-mers) are no evidence. The table
+(`prokaryote_screen.tsv`) lists every copy with a shared hash, flagged or not, with the GTDB genome, its taxonomy and
+its NCBI category: a MAG (`derived from metagenome`) can itself hold a eukaryote's contig, in which case the copy,
+with introns, is the eukaryote's (its `exons` say so).
+
+**The species pairs** (`eukore/species_pairs.py`, `metadata/species_pairs.tsv`). The checks across species already
+search each locus' copies against every other species' (vsearch, the first 32 hits of 70% or more); a pair's identity
+at a locus is the best of their copies', its median over the loci both hold (a shared locus without a hit of 98% or
+more counted under it). Pairs at a median of 98% or more over 5 shared loci are listed, `same_species` at 99% over 20
+(the threshold protal proposed). Whether a 99% pair is one species the copies cannot say: in the 2026-11-17 build's
+barcode gap (133 panel species with further assemblies), a species' own assemblies are 99.6% alike at the median
+species, a quarter of species under 98.9% and a tenth under 95.7% (diverse species, and "species" that are several,
+Blastocystis' subtypes), while the nearest congener is 99% alike or more for 45 of 123 species (99.5% for 33, 99.8%
+for 24: Aspergillus flavus and oryzae, Oryza sativa and rufipogon, Leishmania infantum and donovani, Trypanosoma
+brucei and its subspecies-like species). So 99% catches three quarters of same-species pairs and over a third of the
+species' nearest congeners: it says the copies cannot tell the two apart (what protal's held-out tests need to know),
+not that they are one species. What a pair is, the table says beside it: the genomes' sourmash ANI and shares (one
+genome wholly in the other and not the reverse: a hybrid's or allopolyploid's parent), and what taxonomies say: NCBI's
+synonyms (one names the other), Open Tree's taxonomy (one taxon holding both NCBI taxids, Index Fungorum's
+synonymy among its sources), EUKARYOME's (both placed at one species), and at the genus level NCBI's synonyms that
+file a species of one genus under the other (a stage-name or sunk genus) or one epithet in both names.
+
+protal's cross-genus cases, with the downloaded genomes (sourmash ANI at k 31, scaled 1,000) and the taxonomies of
+2026-11-28 (NCBI's taxdump, Open Tree 3.7.3): Hypomyces perniciosus and Mycogone perniciosa, 96.1%, one Open Tree
+taxon (its sourceinfo holds both NCBI taxids), `synonym`; Pycnoporus coccineus and Trametes sanguinea, now both
+Trametes in NCBI (Trametes coccinea, T. sanguinea), 98.5%, `congeners`; Epichloe inebrians and Neotyphodium sibirici,
+now both Epichloe, 98.4%, `congeners`; Marssonina zanthoxyli and Drepanopeziza brunnea, 93.3% (two species of one
+stage-name genus pair), `genus_synonym`; Picochlorum costavermella and Nannochloris sp. RS, 99.1%, and Neelides
+folsomi and Neelus murinus, 99.3%, `genus_synonym` (NCBI's synonyms link the genera); Fusarium oxysporum and
+"Sarcopodium sp. QM3-1", 98.3%, and Pseudochloris sp. RCC4743 and Axilococcus clingmanii, 99.8% (one shares only the
+phylum with the other in NCBI), `cross_genus`: misnamed genomes. Within a genus, Loxospora cismonica and L. ochrophaea
+share their whole genome (ANI 100%: one assembly under two names), while Coniosporium apollinis and C. tulheliwenetii
+are 90.0% apart, two species.
+
+Checked on protal's cases (2026-11-28, before any HPC run): the genomes downloaded, the named loci called by Eukore's
+own caller (`loci.call`; the rescue pass for the two its first pass missed), the windows screened against the index of
+GTDB r226's 143,384 sketches (459 M hashes, 6.5 minutes and 8 GB to build on 6 cores). Flagged as contaminants, with
+the read source's genus: Calolydella timjamesi's 437331at2759 and 15808at2759 (Brucella, 65% and 67% of the window's
+hashes; ANI ~98.6%), Haemaphysalis concinna's 437331at2759 (Acinetobacter guillouiae, 4 of 5 hashes on a 6.8 kb
+contig), Noctuana haematospila's 1704689at2759 (Wolbachia, a 2.6 kb contig: 1 of 2 hashes) and Porpita porpita's
+15808at2759 (Vibrio, 48%: a stretch of ~0.9 Mb of Vibrio DNA scaffolded into its chromosome JBQPFK010000009.1;
+Porpita's 4.5 Gb genome screened contig by contig, too large for miniprot's index here). Nannochloris sp. RS's
+30343at2759 and 340500at2759 are flagged (UBA4466, 75% and 52%) as `eukaryote_in_gtdb`: their contig holds a 3-exon
+BUSCO, so the MAG UBA4466 holds the alga's DNA, not the reverse. Cassidulina limbata's 10261062at2759 (Ralstonia's
+reads) is a 222-base call on a 326-base transcript, which holds no hash at 1 in 1,000: a k-mer sketch cannot screen
+it. Of the 20 pair genomes' 2,440 windows (all their BUSCOs), 63 others share a hash with a GTDB genome, each 1-3%
+of its hashes, none flagged; Picochlorum costavermella's 30343at2759 and Nannochloris' 1933455at2759 are flagged on
+UBA4466 as Nannochloris' named loci are.
+
+protal's species pairs through the checks' own identities (vsearch on the 20 genomes' copies) and the table's rules:
+`same_species` t for Loxospora (100.0% at the median of 127 shared loci), Neelus murinus and Neelides folsomi (100.0%,
+70), Pseudochloris sp. RCC4743 and Axilococcus clingmanii (99.9%, 112), Fusarium oxysporum and "Sarcopodium sp. QM3-1"
+(99.5%, 129), Picochlorum costavermella and Nannochloris sp. RS (99.4%, 111), Trametes coccinea and T. sanguinea
+(99.3%, 129), Epichloe inebrians and E. sibirici (99.2%, 125), and Hypomyces perniciosus and Mycogone perniciosa by
+Open Tree's taxon (5 of 129 loci 99% alike, 58 98%: their genomes 96.1% ANI, two strains of one species). Not listed:
+Marssonina zanthoxyli and Drepanopeziza brunnea (6 loci of 129 98% alike; ANI 93.3%) and the two Coniosporium (none;
+ANI 90.0%), two pairs of species, their reads' 99% alignments from conserved stretches. On these pairs the copies'
+99% separates the genomes 98% ANI or more alike from those 93% or less; a strain pair of 95-97% ANI needs the
+taxonomy.

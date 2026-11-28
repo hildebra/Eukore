@@ -6,6 +6,8 @@
 #   AFTER=<job id> bash tools/eukore.sh build   # the chain begun only once that job (the fetch) has ended well
 #   REVERSION=1 bash tools/eukore.sh build      # once, on a build whose genomes an older Eukore ran: --reversion
 #   bash tools/eukore.sh final        # the final job alone, no array: the genomes done, the package made again
+#   bash tools/eukore.sh amend        # a finished package given format 8's files in place (since 2026-11-28): the pruned
+#                                     # genomes fetched again, then protal's sketch, the prokaryote screen, the species pairs
 #   bash tools/eukore.sh qc [N]      # N helpers of the package stage's vsearch checks (the final job submits them)
 #   bash tools/eukore.sh bench_downloads  # benchmarks/' downloads into BENCH (a download node; AFTER=<final job>)
 #   bash tools/eukore.sh benchmark   # benchmarks/ on the finished package: the comparisons, the read benchmark and
@@ -36,7 +38,7 @@
 set -Eeuo pipefail
 trap 'rc=$?; echo "line $LINENO: \"$BASH_COMMAND\" exited $rc" >&2' ERR
 
-STEP=${1:?give fetch, build, final, qc, bench_downloads, benchmark or bundle}
+STEP=${1:?give fetch, build, final, amend, qc, bench_downloads, benchmark or bundle}
 # sbatch runs a copy of this script from its spool folder: a job gets the script's own path from the submitting call
 if [[ -n ${SLURM_JOB_ID:-} && -n ${EUKORE_SH:-} ]]; then SELF=$EUKORE_SH; else SELF=$(readlink -f "$0"); fi
 CONF=${EUKORE_CONF:-$(dirname "$(dirname "$SELF")")/local/eukore.conf}
@@ -45,7 +47,7 @@ if [[ ! -f $CONF ]]; then
     exit 1
 fi
 TASKS=8; QC_TASKS=0; QC_IDLE=1800; MAMBA_ENV=eukore; GEN=; SOURCES=; SCR=; LOGS=
-BUILD_OPTS=(); FETCH_OPTS=(); FINAL_OPTS=(); SBATCH_ALL=(); SBATCH_FETCH=(); SBATCH_PROCESS=(); SBATCH_FINAL=(); SBATCH_QC=()
+BUILD_OPTS=(); FETCH_OPTS=(); FINAL_OPTS=(); AMEND_OPTS=(); SBATCH_ALL=(); SBATCH_FETCH=(); SBATCH_PROCESS=(); SBATCH_FINAL=(); SBATCH_QC=()
 BENCH=; BENCH_RESULTS=; BENCH_DOWNLOADS_OPTS=(); BENCH_OPTS=(); FIGURE_OPTS=(); SBATCH_BENCH_DOWNLOADS=()
 SBATCH_BENCH=(); BENCH_AFTER_FINAL=1; BENCH_JOBS=
 source "$CONF"
@@ -277,6 +279,34 @@ _qc)
     # serves the final job's every search), till the final job ends (WORK/qc/helpers.stop)
     python3 -m eukore.qc helper "$WORK/qc" -t "${SLURM_CPUS_PER_TASK:-2}" --idle "${QC_IDLE:-1800}"
     ;;
+amend)  # a finished package given format 8's files in place (since 2026-11-28; eukore/amend.py): protal's genome
+    # sketch (AMEND_OPTS' --protal, default FINAL_OPTS'), the copies' prokaryote screen, the species pairs. Two jobs:
+    # amend_fetch on a node with internet (GTDB's sketches; the package's genomes the prune deleted, for the sketch),
+    # then amend on a compute node after it, however it ended (a genome not fetched is left out of the sketch)
+    if [[ -z ${AFTER:-} && ! -f $PACKAGE/manifest.json ]]; then
+        echo "no finished package at $PACKAGE: the build first (or AFTER=<its final job> bash $SELF amend)" >&2
+        exit 1
+    fi
+    [[ -z $LOGS ]] || mkdir -p "$LOGS"
+    after=${AFTER:+afterok:$AFTER}
+    fetch=$(submit Eukore-amend_fetch ${SBATCH_FETCH[@]+"${SBATCH_FETCH[@]}"} \
+        ${after:+--dependency=$after --kill-on-invalid-dep=yes} -- _amend_fetch)
+    if ! jid=$(submit Eukore-amend ${SBATCH_FINAL[@]+"${SBATCH_FINAL[@]}"} --dependency="afterany:$fetch" \
+        --kill-on-invalid-dep=yes -- _amend); then
+        scancel "$fetch"
+        echo "amend_fetch job $fetch cancelled: no amend job after it" >&2
+        exit 1
+    fi
+    echo "amend: fetch job $fetch (GTDB's sketches, the sketch's pruned genomes), then job $jid ($PACKAGE amended" \
+        "in place, then OUT/release/). To stop it: scancel $jid $fetch"
+    ;;
+_amend_fetch)
+    run_stage amend --amend_fetch ${SCR:+--local_tmp "$SCR"} ${FETCH_OPTS[@]+"${FETCH_OPTS[@]}"}
+    ;;
+_amend)
+    (( ${#AMEND_OPTS[@]} )) || AMEND_OPTS=(${FINAL_OPTS[@]+"${FINAL_OPTS[@]}"})
+    run_stage amend ${SCR:+--local_tmp "$SCR"} ${AMEND_OPTS[@]+"${AMEND_OPTS[@]}"}
+    ;;
 bench_downloads)  # the benchmarks' downloads into BENCH (since 2026-11-17): a job of its own, on a node with internet
     need_bench
     if [[ -z ${AFTER:-} && ! -f $PACKAGE/manifest.json ]]; then
@@ -370,7 +400,7 @@ _bundle)
     bench_bundle
     ;;
 *)
-    echo "unknown step: $STEP (fetch, build, final, qc, bench_downloads, benchmark or bundle)" >&2
+    echo "unknown step: $STEP (fetch, build, final, amend, qc, bench_downloads, benchmark or bundle)" >&2
     exit 1
     ;;
 esac

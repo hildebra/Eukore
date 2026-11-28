@@ -73,6 +73,7 @@ from eukore import qc as qc_mod  # noqa: E402
 from eukore import versions  # noqa: E402
 from eukore import protal_sketch  # noqa: E402
 from eukore import same_species  # noqa: E402
+from eukore import amend as amend_mod, prokaryote_screen, species_pairs  # noqa: E402
 
 TAXDUMP_URL = "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump.tar.gz"
 TAXDUMP_AGE = 7 * 86400  # a taxdump this much older than the assembly tables is fetched again (fetch_sources)
@@ -108,7 +109,7 @@ def taxdump_md5(src_dir):
     return got if re.fullmatch(r"[0-9a-f]{32}", got) else None
 
 
-def fetch_sources(src_dir, groups, ksgp_tax=None, refresh=False, midori2=True):
+def fetch_sources(src_dir, groups, ksgp_tax=None, refresh=False, midori2=True, gtdb=True):
     """Every source into src_dir (kept when there and whole), downloaded and unpacked, nothing computed (since
     2026-11-11 the marker set's inputs alone, the process stage builds it: its hmmsearch of ~230,000 candidates ran on
     the download node). refresh (--refresh): those that choose the genomes and their gene models fetched again
@@ -160,6 +161,9 @@ def fetch_sources(src_dir, groups, ksgp_tax=None, refresh=False, midori2=True):
                         ("NCBI's FCS-GX and ANI reports",
                          lambda: quality.fetch(src_dir, sources.download, say, refresh)),
                         ("PR2's and KSGP's taxonomies", lambda: labels.fetch(src_dir, sources.download, say, ksgp_tax)),
+                        # since 2026-11-28: GTDB's species representatives' sketches, the copies' prokaryote screen
+                        *([("GTDB's sketches and metadata (the prokaryote screen)",
+                            lambda: prokaryote_screen.fetch(src_dir, sources.download, say))] if gtdb else []),
                         ("Ensembl's, VEuPathDB's and TOGA2's annotation indexes",
                          lambda: annotation.fetch_indexes(src_dir, sources.download, say, refresh)),
                         # since 2026-11-14: MIDORI2's newest release (Zenodo), unless the user gives its files
@@ -483,6 +487,90 @@ def pack_pass(opts):
     store.close()
     say(f"  {len(folders) - len(failed):,} packed"
         + (f", {len(failed):,} failed (left as folders, read as before; e.g. {failed[:2]})" if failed else ""))
+
+
+def screen_of(opts, src_dir, stages):
+    """The prokaryote screen's index (prokaryote_screen.index; since 2026-11-28) -> its state, or None where the
+    copies are not screened (--no_prokaryote_screen, no GTDB sketches fetched, no sourmash)."""
+    if opts.no_prokaryote_screen:
+        return None
+    if not prokaryote_screen.has_sources(src_dir):
+        say(f"WARNING: no GTDB sketches in {prokaryote_screen.folder_of(src_dir)} (--stage fetch fetches them): the "
+            "copies' windows not screened for prokaryotes (busco/copies.tsv's prokaryote -)")
+        return None
+    import importlib.util  # noqa: PLC0415
+    if importlib.util.find_spec("sourmash") is None:
+        say("WARNING: no sourmash module (envs/eukore.yaml's): the copies' windows not screened for prokaryotes")
+        return None
+    with timed(stages, "prokaryote screen's index", opts):
+        return prokaryote_screen.index(src_dir, opts.threads, say)
+
+
+def pairs_of(opts, src_dir, ncbi, collected, tree=None):
+    """The species pairs' rows (species_pairs.py; since 2026-11-28) of the checks' identities: their genomes'
+    sketches, Open Tree's taxonomy (SOURCES' labels folder) and EUKARYOME's (tree: a species placed by its name or a
+    synonym) said beside them."""
+    genomes_ = collected["genomes"]
+    rows = species_pairs.rows_of(collected["pair_identities"].pairs(), collected["pair_loci"] or {})
+    info = {int(g["species_taxid"]): dict(accession=a, name=g.get("organism"), tier=g.get("tier"),
+                                          type_material=g.get("type_material"), loci=g.get("loci"))
+            for a, g in genomes_.items() if g.get("representative") == "t"}
+    taxids = {r[k] for r in rows for k in ("taxid_a", "taxid_b")}
+    ott_path = os.path.join(labels.folder_of(src_dir), labels.OTT_FILE)
+    ott = species_pairs.read_ott(ott_path, taxids, {ncbi.name.get(t, "") for t in taxids}) if rows else None
+
+    def eukaryome_of(sp):  # by its name or a synonym alone, nothing added to the tree nor counted (as learn reads it)
+        if tree is None or ncbi.rank.get(sp) != "species":
+            return None
+        node, how = tree._by_name(ncbi, sp, sp, True, tree.ncbi_names(ncbi, sp), add=False)
+        return tree.text(node) if node and how in ("species", "synonym") else None
+    return species_pairs.annotate(rows, ncbi, info, species_pairs.sketch_reader(opts.work), ott, eukaryome_of, say)
+
+
+def amend_stage(opts):
+    """--stage amend (since 2026-11-28; eukore/amend.py): with --amend_fetch the genomes the finished package's protal
+    sketch takes that are not on disk fetched, alone (a node with internet); else the package given protal's sketch
+    (--protal), the copies' prokaryote screen and the species pairs in place, its manifest written anew, the genomes
+    cut back to --keep_gb where given, then OUT/release/ again (unless --no_release)."""
+    package_dir = os.path.join(opts.out, f"Eukore_{opts.version}")
+    if package.read(package_dir) is None:
+        sys.exit(f"--stage amend: {package_dir}: no finished package (no {package.MANIFEST})")
+    if opts.amend_fetch:  # a download node's job: GTDB's sketches (the screen's) and the sketch's genomes
+        if not opts.no_prokaryote_screen:
+            try:
+                prokaryote_screen.fetch(opts.sources, sources.download, say)
+            except OSError as e:
+                say(f"WARNING: GTDB's sketches not fetched ({e}): the amendment screens no copy")
+        fetched, failed = amend_mod.fetch_missing(package_dir, opts.genomes, max(1, opts.downloads), opts.scratch, say)
+        say(f"amend: {fetched:,} genomes fetched into {opts.genomes}" + (f", {len(failed):,} failed" if failed else ""))
+        return 0
+    try:
+        ncbi = ncbi_mod.Ncbi(os.path.join(opts.sources, "taxdump.tar.gz"))
+    except FileNotFoundError:
+        sys.exit(f"--stage amend: no taxdump.tar.gz in {opts.sources} (--sources)")
+    binary = None
+    if opts.protal:
+        binary = shutil.which(opts.protal)
+        if not binary:
+            sys.exit(f"--stage amend: --protal {opts.protal}: no such program")
+    if not opts.no_prokaryote_screen and not prokaryote_screen.has_sources(opts.sources):
+        say(f"WARNING: no GTDB sketches in {prokaryote_screen.folder_of(opts.sources)}: --stage fetch fetches them "
+            "(or put prokaryote_screen.SKETCHES_URL there); the copies are not screened")
+    started = time.time()
+    amend_mod.run(package_dir, opts.work, opts.sources, ncbi, opts.genomes, binary,
+                  dict(kmers=opts.protal_sketch_kmers, mb=opts.protal_sketch_mb, exponent=opts.protal_sketch_exponent),
+                  opts.threads, os.path.join(labels.folder_of(opts.sources), labels.OTT_FILE),
+                  no_screen=opts.no_prokaryote_screen, no_pairs=opts.no_species_pairs, log=say)
+    say(f"amend: {package_dir} amended in {util.duration(time.time() - started)}: {package.check(package_dir) or 'whole'}")
+    if opts.keep_gb is not None:  # the genomes fetched again for the sketch cut back as the package stage cuts them
+        firsts = {a for r in species.read_table() for a in species.accessions(r)}
+        with genomes.cached_summaries():
+            rows_kept = genomes.prune(opts.genomes, opts.work, opts.keep_gb * 1e9, set(), firsts)
+        say(f"genomes kept in {opts.genomes}: {sum(s for _a, s, st in rows_kept if st != 'deleted') / 1e9:.1f} GB "
+            f"(--keep_gb {opts.keep_gb:g}), {sum(st == 'deleted' for *_x, st in rows_kept)} deleted")
+    if not opts.no_release:
+        release_mod.write(package_dir, os.path.join(opts.out, "release"), say, threads=opts.threads)
+    return 0
 
 
 def protal_step(opts, collected, stages):
@@ -2078,10 +2166,19 @@ def banner(opts, argv, whence):
                       "passes over all genomes left to a run without it)" if opts.genomes_only
                       else ", then the organelle genes"),
         "package": "the checks across species" + (", FCS-GX's screen" if opts.fcs_gx_db else "")
+                   + ("" if opts.no_prokaryote_screen else ", the copies' prokaryote screen")
+                   + ("" if opts.no_species_pairs else ", the species pairs")
                    + (", protal's genome sketch (--protal)" if opts.protal else "")
                    + ("" if opts.no_benchmarks else ", the benchmarks") + f", then OUT/{package_dir}/"
                    + ("" if opts.no_release else " and OUT/release/ (the website's data, the release's bundles)"),
-        "release": f"OUT/release/ of OUT/{package_dir}/: the website's data and the release's bundles, BGZF"}
+        "release": f"OUT/release/ of OUT/{package_dir}/: the website's data and the release's bundles, BGZF",
+        "amend": (f"only the genomes of OUT/{package_dir}/'s protal sketch the prune deleted fetched again "
+                  "(--amend_fetch)" if opts.amend_fetch else
+                  f"OUT/{package_dir}/ given "
+                  + ", ".join(w for w, on in (("protal's genome sketch", opts.protal),
+                                              ("the copies' prokaryote screen", not opts.no_prokaryote_screen),
+                                              ("the species pairs", not opts.no_species_pairs)) if on)
+                  + ", its manifest written anew" + ("" if opts.no_release else ", then OUT/release/"))}
     if opts.wanted is None:
         species = "every species of the groups"
     else:
@@ -2160,7 +2257,7 @@ def stages_of(text):
     names = tuple(s.strip() for s in text.split(","))
     if names == ("all",):
         return STAGES
-    if names == ("release",):
+    if names in (("release",), ("amend",)):
         return names
     if names[0] in STAGES:
         first = STAGES.index(names[0])
@@ -2209,7 +2306,11 @@ def _main(argv, held):
                    help="fetch, process or package; all (the default): the three in turn; stages that follow one "
                         "another, comma-separated, in one run (process,package: a cluster's last job, one plan for "
                         "both; since 2026-11-10); release: OUT/release/ (the website's data and the downloads) of a "
-                        "finished OUT/Eukore_<version>/ again, which the package stage writes last")
+                        "finished OUT/Eukore_<version>/ again, which the package stage writes last; amend (since "
+                        "2026-11-28): a finished OUT/Eukore_<version>/ given what a package of format 8 holds, in "
+                        "place: protal's genome sketch (--protal; the genomes the prune deleted fetched first by "
+                        "--stage amend --amend_fetch), the copies' prokaryote screen and the species pairs "
+                        "(eukore/amend.py), then OUT/release/ again unless --no_release")
     p.add_argument("--genomes_only", action="store_true",
                    help="with --stage process: run the genomes, then the passes that take one genome at a time under "
                         "its claim (since 2026-11-10: the backfill with its clade hold-outs, the assembly metadata, "
@@ -2263,6 +2364,19 @@ def _main(argv, held):
                         "whose genome is 95%% ANI or more to a named species', 70%% of it or more held there, is "
                         "merged into it: its genome that species' further genome; named pairs and hybrids written to "
                         "review; metadata/species_merges.tsv, eukore/same_species.py)")
+    p.add_argument("--no_prokaryote_screen", action="store_true",
+                   help="no prokaryote screen of the copies (default since 2026-11-28: each copy's window against "
+                        "GTDB's species representatives' sourmash sketches, which the fetch stage downloads, ~4 GB; a "
+                        "copy whose window a GTDB genome holds is low, flagged prokaryote; prokaryote_screen.tsv, "
+                        "eukore/prokaryote_screen.py)")
+    p.add_argument("--no_species_pairs", action="store_true",
+                   help="no species pairs table (default since 2026-11-28: the species whose copies are 98%% alike "
+                        "or more, across genera, with the genomes' ANI and what NCBI's, Open Tree's and EUKARYOME's "
+                        "taxonomies say of them; metadata/species_pairs.tsv, eukore/species_pairs.py)")
+    p.add_argument("--amend_fetch", action="store_true",
+                   help="with --stage amend: only fetch the package's genomes protal's sketch takes that are not in "
+                        "--genomes (the prune deleted them), --downloads at a time, on a node with internet; then "
+                        "--stage amend --protal BIN makes the sketch on a compute node")
     p.add_argument("--protal", metavar="BIN",
                    help="protal, which makes its genome sketch of the package's species before the prune (BIN sketch, "
                         "on -t threads; metadata/protal_sketch.bin, which protal's database builds merge into their "
@@ -2400,7 +2514,7 @@ def _main(argv, held):
         p.error(why)
     opts.stages = stages_of(opts.stage)
     if opts.stages is None:
-        p.error(f"--stage {opts.stage}: all, release, one of {', '.join(STAGES)}, or stages that follow one another "
+        p.error(f"--stage {opts.stage}: all, release, amend, one of {', '.join(STAGES)}, or stages that follow one another "
                 "(fetch,process or process,package)")
     if opts.genomes_only and opts.stages != ("process",):  # `all` would package without the passes
         p.error("--genomes_only: with --stage process alone")
@@ -2438,6 +2552,10 @@ def _main(argv, held):
         release_mod.write(os.path.join(opts.out, f"Eukore_{opts.version}"), os.path.join(opts.out, "release"), say,
                           threads=opts.threads)  # the downloads made at once (since 2026-11-10: one after another)
         return 0
+    if opts.stages == ("amend",):  # a finished package given format 8's files in place (since 2026-11-28)
+        return amend_stage(opts)
+    if opts.amend_fetch:
+        p.error("--amend_fetch: with --stage amend")
     os.makedirs(opts.work, exist_ok=True)
     os.makedirs(opts.genomes, exist_ok=True)
     # the resources the build uses, said with the process stage's progress (since 2026-11-08)
@@ -2454,7 +2572,7 @@ def _main(argv, held):
         except util.RunHeld as e:
             sys.exit(f"--stage fetch: {e}")
         fetch_sources(src_dir, opts.groups, opts.ksgp_tax, opts.refresh,
-                      midori2=not (opts.midori2 or opts.no_midori2))
+                      midori2=not (opts.midori2 or opts.no_midori2), gtdb=not opts.no_prokaryote_screen)
     if not opts.midori2 and not opts.no_midori2:  # the fetched release's gene files (since 2026-11-14)
         opts.midori2 = labels.midori2_files(src_dir) or None
         if not opts.midori2 and "package" in opts.stages:
@@ -2781,6 +2899,9 @@ def _main(argv, held):
         # the isolate-named species whose genome is a named species' (since 2026-11-20): filed under that species from
         # the copies' checks on, their rRNA and organelle records with them (merges.relabel)
         merges = species_merge_step(opts, job_map, ncbi, stages)
+        # the copies' prokaryote screen (since 2026-11-28): GTDB's sketches indexed once in SOURCES, each copy's window
+        # screened as its genome is read (package.collect's genome_part)
+        screen_state = screen_of(opts, src_dir, stages)
         with timed(stages, "BUSCO copies and their checks", opts):
             # the marker copies checked again by the set's profiles, decoys too (since 2026-11-09: markers.recheck)
             collected = package.collect(ncbi, job_map, assemblies, opts.work, vsearch, opts.threads,
@@ -2788,7 +2909,9 @@ def _main(argv, held):
                                         markers_mod.recheck(marker_folder, opts.hmmsearch, opts.threads),
                                         progress=functools.partial(progress_of, opts, unit=""),
                                         searches=qc_searches(opts, "busco"),
-                                        drop_poor=not opts.keep_poor_genomes, merges=merges)
+                                        drop_poor=not opts.keep_poor_genomes, merges=merges,
+                                        screen=src_dir if screen_state else None,
+                                        pairs=not opts.no_species_pairs)
             unmerged = [r for r in merges.rows if r["rule"] == same_species.UNDONE]
             if unmerged:  # (`undone` is the plan's genomes not done)
                 say(f"same-species merge: {len(unmerged):,} merges undone, the named species' genome not done or its "
@@ -2984,6 +3107,24 @@ def _main(argv, held):
         inputs["species_merge"] = merges.about
         if merges.about.get("state") == "made":
             extra_tables.append((same_species.TABLE, same_species.COLUMNS, merges.rows))
+        # the copies' prokaryote screen and the species pairs (since 2026-11-28, format 8): their tables and states
+        group_of = amend_mod.supergroup_of(ncbi)
+        if screen_state:
+            screened_rows = collected.get("screen_rows") or []
+            extra_tables.append((prokaryote_screen.TABLE, prokaryote_screen.COLUMNS, screened_rows))
+            inputs["prokaryote_screen"] = dict(screen_state, counts=prokaryote_screen.summary(
+                screened_rows, supergroup_of=group_of))
+            say(f"prokaryote screen: {inputs['prokaryote_screen']['counts']['copies']:,} copies of "
+                f"{inputs['prokaryote_screen']['counts']['species']:,} species flagged, their windows a GTDB genome's "
+                f"(by supergroup {inputs['prokaryote_screen']['counts']['by_supergroup']})")
+        else:
+            inputs["prokaryote_screen"] = None
+        inputs["species_pairs"] = None
+        if collected.get("pair_identities") is not None:
+            with timed(stages, "species pairs", opts):
+                pair_rows = pairs_of(opts, src_dir, ncbi, collected, tree)
+            extra_tables.append((species_pairs.TABLE, species_pairs.COLUMNS, pair_rows))
+            inputs["species_pairs"] = dict(rules=amend_mod.rules(), **species_pairs.summary(pair_rows, group_of))
         # every genome is called and extracted: the kept ones cut back to the budget, then the package names those kept
         firsts = {a for r in species.read_table() for a in species.accessions(r)}
         annotate_pass(opts, job_map, may_fetch="fetch" in opts.stages)
