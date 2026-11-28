@@ -433,6 +433,85 @@ class TestAmend(unittest.TestCase):
                 self.assertIn(said, call)
                 self.assertIn("--downloads 12" if step == "_amend_fetch" else "--protal /bin/protal", call)
 
+    def test_eukore_sh_sketch_genomes(self):
+        """tools/eukore.sh build and final with FINAL_OPTS' --protal (since 2026-11-28): a download job fetching the
+        newest finished package's pruned representatives (--stage amend --amend_fetch of that package) before the
+        final job, which waits for it; none without --protal or without a finished package."""
+        import stat  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
+        script = os.path.join(os.path.dirname(HERE), "tools", "eukore.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, log = os.path.join(tmp, "bin"), os.path.join(tmp, "calls")
+            os.makedirs(bin_dir)
+            for name, body in (("sbatch", 'echo "sbatch $*" >> "$CALLS"; n=$(grep -c ^sbatch "$CALLS"); '
+                                          'echo "$((100 + n));cluster"'),
+                               ("micromamba", "true"), ("python3", 'echo "python3 $*" >> "$CALLS"'),
+                               ("scancel", 'echo "scancel $*" >> "$CALLS"')):
+                with open(os.path.join(bin_dir, name), "w", newline="\n") as fh:
+                    fh.write("#!/bin/bash\n" + body + "\n")
+                os.chmod(os.path.join(bin_dir, name), stat.S_IRWXU)
+            out = os.path.join(tmp, "o")
+            os.makedirs(os.path.join(tmp, "w", "sources"))
+            with open(os.path.join(tmp, "w", "sources", "taxdump.tar.gz"), "w") as fh:
+                fh.write("its taxonomy")
+            conf = os.path.join(tmp, "eukore.conf")
+            with open(conf, "w", newline="\n") as fh:
+                fh.write(f"PDIR=/p\nWORK={tmp}/w\nOUT={out}\nGEN=/g\nVERSION=2026.12\nLOGS={tmp}/runs\nTASKS=3\n"
+                         "FINAL_OPTS=(--keep_gb 1000 ${TEST_PROTAL:+--protal /bin/protal})\n"
+                         "FETCH_OPTS=(--downloads 12)\nSBATCH_FETCH=(-p download)\nSBATCH_FINAL=(--mem=800G)\n")
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "EUKORE_")) and k != "AFTER"}
+            env.update(PATH=bin_dir + os.pathsep + env["PATH"], CALLS=log, EUKORE_CONF=conf, TEST_PROTAL="1")
+
+            def run(*args, **more):
+                got = subprocess.run(["bash", script, *args], env=dict(env, **more), capture_output=True, text=True)
+                calls = []
+                if os.path.isfile(log):
+                    with open(log) as fh:
+                        calls = fh.read().splitlines()
+                    os.remove(log)
+                return got, calls
+
+            def package(version, age):
+                os.makedirs(os.path.join(out, f"Eukore_{version}"))
+                path = os.path.join(out, f"Eukore_{version}", "manifest.json")
+                with open(path, "w") as fh:
+                    fh.write("{}")
+                os.utime(path, (age, age))
+            # no finished package: a first build's genomes are all on disk, no job for them
+            got, calls = run("final")
+            self.assertEqual((got.returncode, len(calls)), (0, 1), got.stderr)
+            self.assertIn("no finished package", got.stdout)
+            package("2026.10", 1_000_000)
+            package("2026.11", 2_000_000)
+            package("2026.11_benchmarks", 3_000_000)  # not a package
+            got, calls = run("final")
+            self.assertEqual((got.returncode, len(calls)), (0, 2), got.stderr)
+            for said in ("-J Eukore-sketch_genomes", "-p download", f"{script} _sketch_genomes"):
+                self.assertIn(said, calls[0])
+            self.assertNotIn("--dependency", calls[0])
+            self.assertIn("--dependency=afterany:101 ", calls[1])
+            self.assertIn(f"{script} _final", calls[1])
+            self.assertIn(f"{out}/Eukore_2026.11's representatives", got.stdout)
+            got, calls = run("final", AFTER="77")
+            self.assertIn("--dependency=afterany:77 ", calls[0])
+            self.assertIn("--dependency=afterany:101:77 ", calls[1])
+            # build: the fetch beside the array, the final job after both
+            got, calls = run("build", AFTER="77")
+            self.assertEqual((got.returncode, len(calls)), (0, 3), got.stderr)
+            self.assertIn("--dependency=afterok:77 ", calls[0])
+            self.assertIn("-J Eukore-process", calls[1])
+            self.assertIn("--dependency=afterany:102:101,afterok:77 ", calls[2])
+            # without --protal: no such job
+            got, calls = run("final", TEST_PROTAL="")
+            self.assertEqual((got.returncode, len(calls)), (0, 1), got.stderr)
+            self.assertNotIn("sketch_genomes", calls[0])
+            # the job itself: --stage amend --amend_fetch of the package it was given, else of the newest
+            for given, version in ((f"{out}/Eukore_2026.10", "2026.10"), ("", "2026.11")):
+                got, calls = run("_sketch_genomes", SLURM_JOB_ID="7", EUKORE_SKETCH_FROM=given)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                self.assertIn("--stage amend", calls[0])
+                self.assertIn(f"--amend_fetch --version {version} --downloads 12", calls[0])
+
     def test_fetch_missing(self):
         """--amend_fetch: the sketch's representatives not on disk fetched (a size unknown, `-`, too), not a poor
         genome's (its copies left out), a transcriptome's, nor one on disk."""

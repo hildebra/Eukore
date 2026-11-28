@@ -497,7 +497,11 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
     `WORK/protal_sketch/` with its genome table, gene positions, key and protal's output (`sketch.log`), and made
     again only where protal, its entries' options, the genomes on disk or their copies changed; where genomes of
     the kept sketch have been pruned since, the kept one serves, said stale and why. A failure is said, and the
-    package is written without it. Without `--protal` none is made (protal is not looked for on the PATH);
+    package is written without it. Without `--protal` none is made (protal is not looked for on the PATH). The
+    sketch reads only the genomes on disk: on a WORK whose last build pruned them, `tools/eukore.sh build` and
+    `final` (since 2026-11-28) submit a download job before the final job when `FINAL_OPTS` give `--protal`, which
+    fetches the newest finished package's representatives the prune deleted (`--stage amend --amend_fetch` of that
+    package; GTDB's sketches too), and the final job's prune cuts them back after;
   - prunes `OUT/genomes` to `--keep_gb` where given (the model species first, then the smallest); without it, no
     genome file is deleted (since 2026-11-08). The rRNA donors and the intraspecific panel's assemblies are pruned
     with them (since 2026-11-16: with `--keep_gb` deleted once done, whatever the room); annotations, assembly
@@ -738,5 +742,8 @@ smallest hashes), so that the eukaryote genomes are read once per Eukore release
 Since 2026-11-28 (format 8) the package also says which copies are a bacterium's (`busco/copies.tsv`'s `prokaryote`,
 `low`; `prokaryote_screen.tsv`) and which species pairs are near-identical, with which to keep
 (`metadata/species_pairs.tsv`); a package of format 7, protal's sketch missing, is given all three in place by
-`--stage amend` (`tools/eukore.sh amend`), which re-fetches the genomes the prune deleted for the sketch.
+`--stage amend` (`tools/eukore.sh amend`), which re-fetches the genomes the prune deleted for the sketch. A rebuild
+on the same WORK (`tools/eukore.sh final`, `--protal` in `FINAL_OPTS`) makes them too, with every change to the
+package since its build, and runs no done genome again where the genome step's version is the same
+([the steps' versions](#when-a-step-runs-again-the-steps-versions)); it fetches the sketch's pruned genomes first.
 protal's `docs/databases.md` describes it.

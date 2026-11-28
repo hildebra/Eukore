@@ -6,6 +6,8 @@
 #   AFTER=<job id> bash tools/eukore.sh build   # the chain begun only once that job (the fetch) has ended well
 #   REVERSION=1 bash tools/eukore.sh build      # once, on a build whose genomes an older Eukore ran: --reversion
 #   bash tools/eukore.sh final        # the final job alone, no array: the genomes done, the package made again
+#                                     # (build and final: with FINAL_OPTS' --protal, a download job before the final
+#                                     # job fetches the genomes protal's sketch takes that the last prune deleted)
 #   bash tools/eukore.sh amend        # a finished package given format 8's files in place (since 2026-11-28): the pruned
 #                                     # genomes fetched again, then protal's sketch, the prokaryote screen, the species pairs
 #   bash tools/eukore.sh qc [N]      # N helpers of the package stage's vsearch checks (the final job submits them)
@@ -165,6 +167,56 @@ bench_chain() {  # the benchmark jobs after a final job (since 2026-11-19): `bui
         "$OUT/$(basename "$BENCH_RESULTS")_evaluation.tar.gz)"
 }
 
+wants_sketch() {  # FINAL_OPTS give --protal: the final job makes protal's genome sketch
+    local o
+    for o in ${FINAL_OPTS[@]+"${FINAL_OPTS[@]}"}; do
+        [[ $o != --protal && $o != --protal=* ]] || return 0
+    done
+    return 1
+}
+
+sketch_package() {  # SKETCH_PACKAGE: the finished package whose representatives protal's sketch takes the genomes of
+    # (PACKAGE where it is finished, else the newest finished OUT/Eukore_*), empty where there is none
+    local m name
+    SKETCH_PACKAGE=
+    if [[ -f $PACKAGE/manifest.json ]]; then
+        SKETCH_PACKAGE=$PACKAGE
+        return 0
+    fi
+    for m in "$OUT"/Eukore_*/manifest.json; do  # a pattern that matches nothing stays as it is: not a file
+        name=${m%/manifest.json}
+        name=${name##*/}
+        [[ $name != Eukore_*_* ]] || continue  # Eukore_<version>_benchmarks and the like: no package
+        if [[ -f $m && ( -z $SKETCH_PACKAGE || $m -nt $SKETCH_PACKAGE/manifest.json ) ]]; then
+            SKETCH_PACKAGE=${m%/manifest.json}
+        fi
+    done
+}
+
+sketch_genomes_job() {  # sketch_genomes_job DEPENDENCY -> SKETCH_JOB (since 2026-11-28): before a final job whose
+    # FINAL_OPTS give --protal, a job on a node with internet fetching the genomes the last build's prune deleted that
+    # protal's sketch takes (the newest finished package's representatives, sketch_package; GTDB's sketches too, the
+    # copies' prokaryote screen's): the final job sketches only the genomes on disk, and prunes them again after.
+    # Empty where none is needed (no --protal; no finished package: a first build's genomes are all on disk). A job
+    # sbatch refuses ends the script before any other is submitted.
+    local dep=$1
+    SKETCH_JOB=
+    wants_sketch || return 0
+    sketch_package
+    if [[ -z $SKETCH_PACKAGE ]]; then
+        echo "protal sketch: no finished package in $OUT, so no pruned genomes to fetch again for it"
+        return 0
+    fi
+    export EUKORE_SKETCH_FROM=$SKETCH_PACKAGE  # the job's package: sbatch passes the environment (--export=ALL)
+    if ! SKETCH_JOB=$(submit Eukore-sketch_genomes ${SBATCH_FETCH[@]+"${SBATCH_FETCH[@]}"} \
+        ${dep:+--dependency=$dep --kill-on-invalid-dep=yes} -- _sketch_genomes); then
+        echo "no job submitted: the sketch's genome fetch refused (FINAL_OPTS give --protal)" >&2
+        exit 1
+    fi
+    echo "protal sketch: job $SKETCH_JOB fetches the genomes of $SKETCH_PACKAGE's representatives the prune deleted" \
+        "(and GTDB's sketches); the final job waits for it"
+}
+
 newest_log() {  # NEWEST_LOG: the most recently written LOGS/NAME.<job>.otxt, or empty where there is none
     local f
     NEWEST_LOG=
@@ -214,28 +266,40 @@ build)
     [[ -z $LOGS ]] || mkdir -p "$LOGS"
     # a fetch job that failed cancels the chain (both jobs wait for it), rather than leaving it pending
     after=${AFTER:+afterok:$AFTER}
-    process=$(submit Eukore-process ${SBATCH_PROCESS[@]+"${SBATCH_PROCESS[@]}"} --array=1-"$tasks" \
-        ${after:+--dependency=$after --kill-on-invalid-dep=yes} -- _process)
+    sketch_genomes_job "$after"  # with --protal, beside the array: the sketch's pruned genomes (since 2026-11-28)
+    if ! process=$(submit Eukore-process ${SBATCH_PROCESS[@]+"${SBATCH_PROCESS[@]}"} --array=1-"$tasks" \
+        ${after:+--dependency=$after --kill-on-invalid-dep=yes} -- _process); then
+        [[ -z $SKETCH_JOB ]] || { scancel "$SKETCH_JOB"; echo "job $SKETCH_JOB cancelled: no array after it" >&2; }
+        exit 1
+    fi
     # the chain whole or not at all: an array without its final job would never be packaged
     if ! final=$(submit Eukore-final ${SBATCH_FINAL[@]+"${SBATCH_FINAL[@]}"} \
-        --dependency="afterany:$process${after:+,$after}" --kill-on-invalid-dep=yes -- _final); then
-        scancel "$process"
-        echo "array job $process cancelled: no final job after it" >&2
+        --dependency="afterany:$process${SKETCH_JOB:+:$SKETCH_JOB}${after:+,$after}" --kill-on-invalid-dep=yes \
+        -- _final); then
+        scancel "$process" ${SKETCH_JOB:+"$SKETCH_JOB"}
+        echo "array job $process${SKETCH_JOB:+ and job $SKETCH_JOB} cancelled: no final job after it" >&2
         exit 1
     fi
     echo "process: array job $process, $tasks tasks; final (the genomes left, the passes, the package): job $final"
     bench_chain "$final"  # the benchmarks after the final job (since 2026-11-19)
-    echo "to stop the chain: scancel ${BENCH_JOBS:+$BENCH_JOBS }$final $process (the later jobs first: each starts" \
-        "when the one before it ends)"
+    echo "to stop the chain: scancel ${BENCH_JOBS:+$BENCH_JOBS }$final $process${SKETCH_JOB:+ $SKETCH_JOB} (the later" \
+        "jobs first: each starts when the one before it ends)"
     ;;
 final)  # the final job alone (since 2026-11-12): its genomes all done, a package stage to run again (no array)
     [[ -z $LOGS ]] || mkdir -p "$LOGS"
     after=${AFTER:+afterany:$AFTER}
-    final=$(submit Eukore-final ${SBATCH_FINAL[@]+"${SBATCH_FINAL[@]}"} \
-        ${after:+--dependency=$after --kill-on-invalid-dep=yes} -- _final)
+    sketch_genomes_job "$after"  # with --protal, first: the sketch's pruned genomes (since 2026-11-28)
+    if [[ -n $SKETCH_JOB ]]; then after=afterany:$SKETCH_JOB${AFTER:+:$AFTER}; fi
+    if ! final=$(submit Eukore-final ${SBATCH_FINAL[@]+"${SBATCH_FINAL[@]}"} \
+        ${after:+--dependency=$after --kill-on-invalid-dep=yes} -- _final); then
+        [[ -z $SKETCH_JOB ]] || { scancel "$SKETCH_JOB"; echo "job $SKETCH_JOB cancelled: no final job after it" >&2; }
+        exit 1
+    fi
     echo "final (the genomes left, the passes, the package): job $final"
     bench_chain "$final"  # the benchmarks after it (since 2026-11-19)
-    [[ -z $BENCH_JOBS ]] || echo "to stop the chain: scancel $BENCH_JOBS $final"
+    if [[ -n $BENCH_JOBS || -n $SKETCH_JOB ]]; then
+        echo "to stop the chain: scancel ${BENCH_JOBS:+$BENCH_JOBS }$final${SKETCH_JOB:+ $SKETCH_JOB}"
+    fi
     ;;
 _fetch)  # unfinished downloads on the node's local disk where it has one, else beside the genomes
     run_stage fetch ${SCR:+--local_tmp "$SCR"} ${FETCH_OPTS[@]+"${FETCH_OPTS[@]}"}
@@ -302,6 +366,20 @@ amend)  # a finished package given format 8's files in place (since 2026-11-28; 
     ;;
 _amend_fetch)
     run_stage amend --amend_fetch ${SCR:+--local_tmp "$SCR"} ${FETCH_OPTS[@]+"${FETCH_OPTS[@]}"}
+    ;;
+_sketch_genomes)  # (since 2026-11-28) the genomes protal's sketch takes that the prune deleted, before a final job
+    from=${EUKORE_SKETCH_FROM:-}
+    if [[ -z $from ]]; then
+        sketch_package
+        from=$SKETCH_PACKAGE
+    fi
+    if [[ -z $from || ! -f $from/manifest.json ]]; then
+        echo "no finished package (${from:-none in $OUT}): no genomes to fetch again for protal's sketch" >&2
+        exit 1
+    fi
+    # --stage amend --amend_fetch of that package (its version after run_stage's: the last one given counts)
+    run_stage amend --amend_fetch --version "${from##*/Eukore_}" ${SCR:+--local_tmp "$SCR"} \
+        ${FETCH_OPTS[@]+"${FETCH_OPTS[@]}"}
     ;;
 _amend)
     (( ${#AMEND_OPTS[@]} )) || AMEND_OPTS=(${FINAL_OPTS[@]+"${FINAL_OPTS[@]}"})
