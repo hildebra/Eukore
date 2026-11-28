@@ -208,14 +208,16 @@ def verdict(sp, found, ncbi, cache, members, near=NEAR, foreign_id=FOREIGN_ID, r
 
 
 def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None, extra=None, progress=None,
-          searches=None):
+          searches=None, pairs=None):
     """copies: {(accession, locus): coding sequence}; species_of: {accession: species taxid}; protein_length:
     {(accession, locus) or extra's key: length}; extra: {(accession, locus, k): coding sequence} checked against the
     copies but not among them (since 2026-11-09: a Duplicated locus' other copies, package.collect's choice by
     lineage) -> {key: dict(own_species, cross, same_as, length, nearest_id, nearest_depth)} of the copies and extra.
     progress: a function (what, weights) -> util.Progress, the loci's vsearch searches reported by it (since
     2026-11-11: hours of them said nothing), each locus weighing its copies squared. searches: dict(folder, helpers)
-    (searched_loci; since 2026-11-11): each locus' search kept in the folder, shared with other nodes."""
+    (searched_loci; since 2026-11-11): each locus' search kept in the folder, shared with other nodes. pairs (since
+    2026-11-28): a dict, given, filled with the species pairs' identities (`identities`: species_pairs.Identities of
+    the copies' hits) and each species' loci (`loci`: {species: set of loci}; species_pairs.py's table)."""
     extra = extra or {}
     keys = list(copies) + list(extra)
     out = {k: dict(own_species="-", cross=None, same_as="-", length="ok", nearest_id=None, nearest_depth=None)
@@ -275,6 +277,14 @@ def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None
             else:
                 continue
             out[key]["length"] = "short" if n < lo * ref else "long" if n > hi * ref else "ok"
+    if pairs is not None:  # the species pairs' identities and loci (since 2026-11-28: species_pairs.py)
+        from . import species_pairs  # noqa: PLC0415
+        pairs["identities"] = species_pairs.from_check(hits_of, species_of)
+        loci = collections.defaultdict(set)
+        for locus, seqs in by_locus.items():
+            for acc in seqs:
+                loci[int(species_of[acc])].add(locus)
+        pairs["loci"] = dict(loci)
     if not vsearch:
         return out
     cache = {}

@@ -19,11 +19,11 @@ from . import store
 from . import util, versions
 from . import __version__
 
-FORMAT = 7
+FORMAT = 8
 # the formats a reader of this one takes (5 adds files and columns, and regroups supergroup; 6, since 2026-11-09, adds
 # columns and the confidence tier `unverified`, which format 5 counted as medium; 7, since 2026-11-14, adds columns,
 # records labelled above species, EUKARYOME's SSU set, the audit, organelle-only species and the EUKARYOME taxonomy)
-READABLE = (4, 5, 6, 7)
+READABLE = (4, 5, 6, 7, 8)
 TIERS = ("high", "unverified", "medium", "low")  # confidence, best first (format 6; until then high, medium, low)
 LOCUS_SETS = ("busco", "markers")  # the loci's folders: BUSCO's, Eukore's own markers (markers.py; since 2026-11-07)
 MANIFEST = "manifest.json"
@@ -50,7 +50,10 @@ COPY_COLUMNS = ("accession", "locus", "status", "contig", "contig_length", "star
                 # since 2026-11-09 (format 6): its coding sequence against the protein confirmed (loci.cds_state);
                 # the other clade's species it is shared with (qc.verdict); how it was chosen among a Duplicated
                 # locus' copies: hmm (the best HMM score), lineage (another, whose lineage fits: collect)
-                "cds_check", "cross", "choice")
+                "cds_check", "cross", "choice",
+                # since 2026-11-28 (format 8): its window a GTDB genome's (prokaryote_screen.py: share:hashes:GTDB
+                # accession:GTDB species, or -)
+                "prokaryote")
 DUP_LOCI_MIN = 20   # duplication_of: a genome with fewer BUSCOs called says nothing of its duplication
 DUP_SHARE = 0.15    # this share of its called BUSCOs Duplicated: a duplicated genome
 HAPLOTYPE_ID = 99.5  # its duplicated BUSCOs' copies this alike (median, %): an assembly's two haplotypes
@@ -120,6 +123,11 @@ def copy_confidence(r, family=False, duplicated_genome=False):
     low, medium, unverified = [], [], []
     if r.get("own_species") == "f":
         low.append("own_species")
+    # its window a GTDB genome's (since 2026-11-28): a contaminant's copy low; a eukaryote gene (with introns) a GTDB
+    # MAG holds medium, `prokaryote_mag` (the MAG binned with the eukaryote's contig)
+    prokaryote = r.get("prokaryote", "-") not in ("-", "", None)
+    if prokaryote and r.get("prokaryote_kind") != "eukaryote_in_gtdb":
+        low.append("prokaryote")
     fcs = str(r.get("fcs", "-")).split(":")[0]
     if fcs in FCS_FOREIGN:
         low.append("fcs")
@@ -150,6 +158,8 @@ def copy_confidence(r, family=False, duplicated_genome=False):
         medium.append("window_organelle")
     if fcs == "REVIEW":
         medium.append("fcs_review")
+    if prokaryote and r.get("prokaryote_kind") == "eukaryote_in_gtdb":
+        medium.append("prokaryote_mag")
     if int(r.get("internal_stops") or 0) or r.get("cds_check") == "stops":
         medium.append("internal_stops")
     if r.get("cds_check") == "mismatch":
@@ -380,7 +390,8 @@ def genome_part(args):
     its features are not returned: write reads them again (the memory bound of 2026-11-08)."""
     from . import introns as introns_mod, rrna as rrna_mod  # noqa: PLC0415
     from .genomes import done_dir, done_summary, is_done, record_of  # noqa: PLC0415
-    work, acc, table = args
+    work, acc, table = args[:3]
+    screen = args[3] if len(args) > 3 else None  # SOURCES of the prokaryote screen's index (since 2026-11-28)
     folder = done_dir(work, acc)
     got = done_copies(work, acc)
     # a done genome without a BUSCO called (a divergent protist) is still the species' genome: its rRNA and
@@ -397,10 +408,21 @@ def genome_part(args):
     fcs = [dict(f, start=int(f["start"]), end=int(f["end"])) for f in done_table(work, acc, "fcs.tsv")]
     screened = store.has(folder, "fcs.tsv")
     searched = done_table(work, acc, "loci.tsv")
+    # its copies' windows against GTDB's genomes (since 2026-11-28: prokaryote_screen.py), where the index is given
+    windows = {}
+    if screen:
+        from . import prokaryote_screen  # noqa: PLC0415
+        windows = prokaryote_screen.screen_genome(work, acc, screen)
     copies = []
     for r in searched:
         if r["status"] != "Missing":
             row = copy_row(r, acc, fcs if screened else None, len(gap_runs(got.get(r["locus"], ""))))
+            if screen:
+                hit = windows.get(r["locus"])
+                row["prokaryote"] = prokaryote_screen.copy_value(hit)
+                if hit:
+                    row["_screen"] = hit
+                    row["prokaryote_kind"] = hit.get("kind", "-")  # copy_confidence's (no column)
             cds = qc.spliced(got.get(r["locus"], ""), own[r["locus"]])
             # its introns (introns.py), their HMM places set by genetics
             introns = introns_mod.of_copy(got[r["locus"]], own[r["locus"]]) if got.get(r["locus"]) else []
@@ -417,7 +439,7 @@ def genome_part(args):
 
 
 def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None, paralogs_of=None, progress=None,
-            searches=None, drop_poor=True, merges=None):
+            searches=None, drop_poor=True, merges=None, screen=None, pairs=False):
     """What the package holds of the BUSCO genes -> dict(genomes {accession: row}, copy_rows [COPY_COLUMNS dicts],
     taxids, cds and proteins {(accession, locus): sequence}, intron_rows (introns.of_copy's, accession and locus set),
     work and done (the genomes whose copies and features write reads from WORK/done), copy_count, swaps {accession:
@@ -437,7 +459,12 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
     across species take the two genomes for one species; its tier and duplication are measured as a species' genome's
     are; it is a further genome of the named species at the end (representative f, source same_species.SOURCE), its
     copies kept under its own accession. A merge into a species whose representative is not here (not done) or whose
-    copies are left out (dropped) is undone (Merges.undo), before the checks: the isolate stays a species."""
+    copies are left out (dropped) is undone (Merges.undo), before the checks: the isolate stays a species.
+    screen (since 2026-11-28): SOURCES holding the prokaryote screen's index (prokaryote_screen.index): each copy's
+    window screened (copies.tsv's `prokaryote`, a flagged copy low) and the screen's rows returned (`screen_rows`,
+    prokaryote_screen.COLUMNS, every copy whose window a GTDB genome shares a hash with); None: not screened (`-`).
+    pairs (since 2026-11-28): the checks' identities of species pairs returned (`pair_identities`, `pair_loci`:
+    species_pairs.py's table)."""
     from . import introns as introns_mod  # noqa: PLC0415
     kinds = kinds or {}
     merged_into = dict(merges.species) if merges else {}  # {isolate species: the named species}
@@ -448,7 +475,7 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
     made = {}  # {(accession, locus): (protein, internal stops)} of the copies as read (genome_part)
     rrna_rows = {}  # {accession: its saved rRNA extraction} (since 2026-11-11: read again, one genome after another)
     jobs = sorted(job_map.items())
-    parts = util.ordered(genome_part, [(work, acc, job.get("gencode", 1)) for acc, job in jobs],
+    parts = util.ordered(genome_part, [(work, acc, job.get("gencode", 1), screen) for acc, job in jobs],
                          max(1, min(threads, len(jobs))))
     for (acc, job), part in zip(jobs, parts):
         if part is None:
@@ -551,8 +578,9 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
                         genomes[a]["species_taxid"] = job_map[acc]["species_taxid"]
     merged_genomes = [a for a, sp in own_species.items() if sp in merges.species] if merged_into else []
     lengths = {(r["accession"], r["locus"]): int(r["protein_length"]) for r in copy_rows}
+    pair_data = {} if pairs else None
     checks = qc.check(cds, {a: g["species_taxid"] for a, g in genomes.items()}, ncbi, vsearch, threads,
-                      {**lengths, **alt_length}, alt_cds, progress=progress, searches=searches)
+                      {**lengths, **alt_length}, alt_cds, progress=progress, searches=searches, pairs=pair_data)
     # the choice by lineage (since 2026-11-09; until then the best HMM score's copy, a contaminant's where it scored
     # best): a Duplicated locus whose copy's own-species verdict ranks below one of its other copies' (lineage_rank:
     # another clade's, or undecided where the other agrees with the lineage) takes that one, its row, coding sequence
@@ -579,6 +607,8 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
                 row = copy_row(dict(alt, dup_identity=old.get("dup_identity", "-")), old["accession"], fcs,
                                len(gap_runs(alt["copy"])))
                 row["choice"] = "lineage"
+                # its window is not the one screened (the run kept the best HMM score's copy's window): not screened
+                row["prokaryote"] = "-" if screen else row.get("prokaryote", "-")
                 copy_rows[by_key[(acc, locus)]] = row
                 cds[(acc, locus)], checks[(acc, locus)] = alt_cds[(acc, locus, k)], c
                 swaps[acc][locus] = k
@@ -630,9 +660,17 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
             genomes[acc].update(representative="f", source=MERGED)
     taxids = {g["taxid"] for g in genomes.values()} | {int(r["same_as"]) for r in copy_rows if r["same_as"] != "-"} \
         | {int(g["foreign_source"]) for g in genomes.values() if str(g.get("foreign_source", "-")).isdigit()}
+    screen_rows = None
+    if screen:  # the copies whose window a GTDB genome shares a hash with (since 2026-11-28)
+        screen_rows = [dict(r.pop("_screen"), accession=r["accession"], species_taxid=genomes[r["accession"]][
+            "species_taxid"], set="markers" if r["locus"] in kinds else "busco", locus=r["locus"], exons=r.get("exons"))
+                       for r in copy_rows if "_screen" in r and r.get("choice") != "lineage"]
+        for r in copy_rows:
+            r.pop("_screen", None)
     return dict(genomes=genomes, copy_rows=copy_rows, taxids=taxids, cds=cds, proteins=proteins,
                 intron_rows=intron_rows, work=work, done=done, copy_count=count, swaps=dict(swaps),
-                rrna_rows=rrna_rows, dropped=sorted(dropped))
+                rrna_rows=rrna_rows, dropped=sorted(dropped), screen_rows=screen_rows,
+                pair_identities=(pair_data or {}).get("identities"), pair_loci=(pair_data or {}).get("loci"))
 
 
 def copy_row(r, accession, fcs, gaps):

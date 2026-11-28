@@ -1,4 +1,4 @@
-# Eukore package format, version 7
+# Eukore package format, version 8
 
 Eukore is a standalone eukaryote reference. It holds every BUSCO gene of eukaryota_odb12 and the rDNA operons of every
 eukaryote species with an NCBI genome, complete (genes with all their introns, operons uncut) and checked, and the
@@ -38,6 +38,20 @@ Since format 7 (Eukore 0.2.6, 2026-11-14) the package is a user's (protal's) onl
 - two taxonomies for everything: every species, record and organelle gene carries its NCBI lineage and its EUKARYOME
   lineage, complete down to its rank, in one EUKARYOME tree (`taxonomy/eukaryome.tsv`; [taxonomy/](#taxonomy)).
 
+Since format 8 (Eukore 0.2.8, 2026-11-28) a user (protal) can tell three kinds of false call apart from what the
+package says (protal's training run on simulated metagenomes, r226 v44, traced its eukaryote false positives to them):
+- a copy that is a bacterium's: each BUSCO and marker copy's window (its contig, 50 kb either side) is screened against
+  GTDB's species representatives (r226, their sourmash sketches); a copy whose window a GTDB genome holds is `low`,
+  flagged `prokaryote`, its GTDB genome and taxon in `busco/copies.tsv`'s `prokaryote` and in
+  [`prokaryote_screen.tsv`](#prokaryote_screentsv-format-8);
+- one organism under two species names, a misnamed genome, two species too young for their copies to tell: the pairs
+  of species whose copies are 98% alike or more at the median shared locus, across genera, with their genomes' ANI and
+  what NCBI's, Open Tree's and EUKARYOME's taxonomies say of them, and which to keep
+  ([`metadata/species_pairs.tsv`](#metadata));
+- protal's genome sketch of the species ([`metadata/protal_sketch.bin`](#metadata), since 2026-11-19 with `--protal`)
+  can be added to a finished package, as can the two tables above (`eukore_build.py --stage amend`: a package of format
+  7 amended so holds format 8's files and columns, its manifest's `amended` says when).
+
 ### Confidence tiers (format 6)
 
 Every copy, record and organelle gene has one of four tiers, and its reasons in `flags` (comma-separated, those of the
@@ -64,11 +78,12 @@ drops `low` and weighs `medium` weighs `unverified` as it sees fit: it is a lack
 | [`species.tsv`](#speciestsv) | one row per species (of a genome, of rRNA records, of organelle genes alone): its genome, supergroup and group, NCBI lineage (and filled), its complete EUKARYOME lineage, lineages in PR2, KSGP, SILVA, UNITE, MIDORI2, type material | 4, more in 5 and 7 |
 | [`crossrefs.tsv`](#crossrefstsv-format-5) | each species' ids in Open Tree, GBIF, WoRMS, IRMNG, Index Fungorum, UNITE (SH), BOLD (BIN) | 5 |
 | [`reference_screen.tsv`](#reference_screentsv-optional) | the records of the MIDORI2 files the build was given that are another organism's gene, a chimera, another gene, or doubtful (optional) | |
+| [`prokaryote_screen.tsv`](#prokaryote_screentsv-format-8) | the BUSCO and marker copies whose window (their contig, 50 kb either side) a GTDB genome shares k-mers with: the share, the GTDB genome, its taxonomy, whether flagged | 8 |
 | [`genomes.tsv`](#genomestsv) | each genome: accession, flags, rRNA copies, genetic code and its check, duplication, introns, type material, genome record, copies another clade's | 4, more in 5 and 6 |
 | [`copy_numbers.tsv.gz`](#copy_numberstsvgz-format-5) | each genome's copies of every BUSCO and marker locus, rRNA gene and unit, organelle molecule and gene; by reads where measured | 5 |
 | [`busco/loci.tsv`](#busco) | each BUSCO's call rate, overall and per group, and over the genomes alone | 4 |
 | [`busco/copies/`, `cds/`, `proteins/`](#busco) | each BUSCO's copies whole (introns and all), their coding sequences, their proteins | cds, proteins: 5 |
-| [`busco/copies.tsv`](#busco) | each copy's call, checks, confidence, internal stops, duplicated copies' identity, coding sequence check, how it was chosen | 4, more in 5 and 6 |
+| [`busco/copies.tsv`](#busco) | each copy's call, checks, confidence, internal stops, duplicated copies' identity, coding sequence check, how it was chosen, its window a GTDB genome's | 4, more in 5, 6 and 8 |
 | [`busco/features.tsv`](#busco) | each copy's exons, introns, frameshifts, masked runs, gaps | 4 |
 | [`busco/introns.tsv`, `intron_sites.tsv`](#busco) | each intron's phase, splice sites, class, U12 look, place on the HMM; the sites shared across species | 5 |
 | [`markers/`](#markers-format-5) | Eukore's own marker loci (RPB1, RPB2, EF-2, EF-1α, ...): the same files as `busco/`, for genes BUSCO cannot hold | 5 |
@@ -82,11 +97,11 @@ drops `low` and weighs `medium` weighs `unverified` as it sees fit: it is a lack
 | [`organelle/amplicons.tsv`](#organelle) | in-silico PCR of 8 COI, rbcL, matK, psbA-trnH, 12S and 16S primer pairs | 5 |
 | [`organelle/molecules.fna.gz`](#organelle) | the assemblies' organelle molecules, whole | 4 |
 | [`intraspecific/`](#intraspecific-format-5) | the panel's further assemblies' copies, rRNA and organelle genes; the barcode gap | 5, more in 6 |
-| [`metadata/`](#metadata) | each genome's measures (size, contiguity, GC, masking, telomeres, ...), tetranucleotides, sketches, NCBI's summary, codon evidence, protal's genome sketch, the isolate-named species merged into a named species and the pairs to review | codons: 5; protal's sketch: 7, since 2026-11-19; species_merges.tsv: 7, since 2026-11-20 |
+| [`metadata/`](#metadata) | each genome's measures (size, contiguity, GC, masking, telomeres, ...), tetranucleotides, sketches, NCBI's summary, codon evidence, protal's genome sketch, the isolate-named species merged into a named species and the pairs to review, the species pairs whose copies are near-identical | codons: 5; protal's sketch: 7, since 2026-11-19; species_merges.tsv: 7, since 2026-11-20; species_pairs.tsv: 8 |
 | [`benchmarks/`](#benchmarks-optional) | the build's measures of the package | |
 
 ## manifest.json
-`format` (7; a reader of 7 also takes 6, 5 and 4), `version` (`YYYY.MM`), `eukore` (the version of Eukore that built it, e.g. `0.2.6`),
+`format` (8; a reader of 8 also takes 7, 6, 5 and 4), `version` (`YYYY.MM`), `eukore` (the version of Eukore that built it, e.g. `0.2.8`),
 `steps` (since 2026-11-19: the version, `MAJOR.MINOR`, of each of the build's steps that keeps results for later
 runs, `eukore/versions.py`; its kept results are of these MAJORs: [building.md](building.md#when-a-step-runs-again-the-steps-versions)), `built` (ISO time),
 `inputs` (BUSCO's dataset and its date, the taxdump's MD5,
@@ -114,7 +129,15 @@ pruned since, `stale` saying why; `null` where the package holds none); since 20
 same-species merge ([metadata/species_merges.tsv](#metadata)): its `state` (`made`; `off (--no_species_merge)`; `no
 sketches (--no_sketches, or no sourmash)`, nothing compared nor merged), and where it was made its `table`, the
 sketches' `k`, its thresholds `ani_min`, `share_min` and `hashes_min`, the `genera` compared, the `genomes` compared
-and those `without_sketch`, the `pairs` compared and the table's rows by `rules`;
+and those `without_sketch`, the `pairs` compared and the table's rows by `rules`; since format 8
+`prokaryote_screen` ([prokaryote_screen.tsv](#prokaryote_screentsv-format-8); `null` where the copies were not
+screened): the index's `version`, the GTDB sketches' `source` (file, bytes, mtime), `gtdb_release`, `k`, `max_hash`
+(the sketches' scale), its `genomes` and `hashes`, the `common_hashes_dropped` (held across more than 3 phyla) and
+`low_complexity_hashes`, its `rules` and its `counts`: the copies listed (`copies_screened_with_hits`), the copies,
+species and genomes flagged, by locus set (`by_set`), by supergroup (`by_supergroup`: copies and species) and the GTDB
+genera most often the source (`gtdb_genera`); `species_pairs` ([metadata/species_pairs.tsv](#metadata); `null`
+without one): its `rules` (`record_min`, `pair_min`, `list_loci`, `same_id`, `loci_min`), the `pairs` listed, those
+`same_species`, both `by_reason`, the `species_in_same_species_pairs` and the same_species pairs by supergroup;
 `inputs.partial.species_clades` in a trial package limited to those clades, which a user
 should not take for Eukore), `counts` (species, species with rRNA alone, genomes, copies and their
 calls, rRNA records, organelle genes by organelle and gene, species with organelle genes, taxa, `busco_loci`, the
@@ -129,7 +152,9 @@ source and tier; `eukaryome_match`, the species by how their EUKARYOME lineage w
 organelle the package holds, `nucleomorph` too; `species_rrna_only` the species of `source` `rrna`, until format 7
 every species without a genome), `benchmarks` (the
 headline figures of `benchmarks/summary.json`, where the build measured them), and `files`: every file of the package
-with `[bytes, md5]`. The manifest is written last: a package without one is unfinished.
+with `[bytes, md5]`. The manifest is written last: a package without one is unfinished. A package amended in place
+(`--stage amend`, since 2026-11-28) has `amended`, a list of its amendments: `when`, the `eukore` that made it, the
+`format_before` and `what` (the files `added` and `changed`); its `format` is 8 from then on.
 
 ## taxonomy/
 NCBI's taxonomy, cut to every taxon on the package's lineages: `nodes.tsv` (taxid, parent, rank, gencode: NCBI's nuclear genetic code, the table a BUSCO copy translates by; mgcode and pgcode: its mitochondrial and plastid codes, which the organelle genes translate by, since 2026-11-07; pgcode is 11 where the taxdump has no plastid column), `names.tsv` (taxid,
@@ -269,6 +294,41 @@ reader takes a package with or without the table. `tools/screen_reference.py` wr
 | `targets` | the records nearest its foreign stretches (RefSeq's as `<accession>_<gene>`, else MIDORI2's names) |
 | `reason` | the call in words |
 
+## prokaryote_screen.tsv (format 8)
+Since 2026-11-28 (where the build had GTDB's sketches, which the fetch stage downloads, and sourmash; or added by
+`--stage amend`): every BUSCO and marker copy whose window (its contig 50 kb either side, as the genome's run kept it)
+shares a k-mer of 31 with a genome of GTDB's species representatives (r226: 143,384 sketches, scaled 1,000), a row
+each (`eukore/prokaryote_screen.py`). The window's k-mers are hashed as sourmash hashes them; a hash of a run of one to
+six bases repeated, of fewer than 12 distinct triplets (`CAAA..A`), or held by GTDB genomes of more than 3 phyla
+(conserved rRNA and tRNA k-mers) is no evidence. Two genomes at ANI a share a^31 of their k-mers (95%: 0.20, 99%:
+0.73); a eukaryote's gene and a prokaryote's homologue of it (50-70% alike, accepted since 2026-11-05) share none. A copy
+is flagged (`flagged` t, `busco/copies.tsv`'s `prokaryote` given) where one GTDB genome holds 10% or more of its
+window's hashes and 2 or more (the window is that genome's DNA, or its species', at 93% ANI or more over a whole window
+of it), or, in a window of 4 hashes or fewer (a contig or transcript of a few kb), half of them. A flagged copy is of
+one of two `kind`s: `contaminant` (`low`, flag `prokaryote`): the window is a bacterium's DNA in the eukaryote's
+assembly; `eukaryote_in_gtdb` (`medium`, flag `prokaryote_mag`): the copy has introns, or its contig holds another
+copy that has, and the GTDB genome is not an isolate's (a MAG, a single cell's, an environmental sample's): the GTDB
+genome holds the eukaryote's contig, binned with it, and the copy is the eukaryote's own gene (Nannochloris sp. RS's
+contig QAXA01000085.1, with a 3-exon BUSCO, is in the MAG UBA4466). A reader that wants no copy a GTDB genome shares
+leaves out both flags. Rows not flagged hold a few shared hashes (a short stretch of a bacterium's DNA in a eukaryote
+contig, a transfer, an insertion; ~1% of a window's hashes): to look at, not acted on. A window of a few hundred bases
+(a short transcript) holds no hash at this scale and cannot be screened.
+
+| column | |
+|---|---|
+| `accession`, `species_taxid`, `set`, `locus` | the copy: its genome, species, locus set (`busco`, `markers`) and locus |
+| `contig`, `window` | its contig and the window's span on it (1-based, inclusive) |
+| `window_hashes` | the window's hashes (its k-mers under GTDB's sketches' max_hash: about one in 1,000) |
+| `prokaryote_hashes` | of them, those any GTDB genome holds |
+| `top_hashes`, `share` | those the GTDB genome holding most holds, and their share of `window_hashes` |
+| `ani_estimate` | share^(1/31): the ANI of window and genome where the whole window is that genome's (a floor where part is a eukaryote's) |
+| `copy_hashes`, `copy_top_hashes` | the copy's own span's hashes, and those the genome holds |
+| `exons` | the copy's exons (`busco/copies.tsv`'s): a copy with introns in a GTDB genome is a eukaryote's gene that genome holds (a MAG binned with a eukaryote's contig: `gtdb_category`), not a bacterium's |
+| `gtdb_accession`, `gtdb_taxonomy` | the GTDB genome holding most and its GTDB taxonomy (`d__Bacteria;...;s__Brucella melitensis`) |
+| `gtdb_category` | its NCBI category: `isolate`, `derived from metagenome`, `derived from environmental sample`, `derived from single cell` |
+| `flagged` | `t` where the copy is flagged, else `f` |
+| `kind` | a flagged copy's: `contaminant` (`low`, `prokaryote`) or `eukaryote_in_gtdb` (`medium`, `prokaryote_mag`); `-` where not flagged |
+
 ## genomes.tsv
 The species' genomes and their other assemblies:
 
@@ -384,15 +444,18 @@ Every BUSCO gene of BUSCO's eukaryota_odb12 (129 at its 2026-05-22 release) call
 | `cds_check` | its coding sequence (as `cds/` holds it) against the protein its HMM confirmed: `clean`; `recovered` (the best HMM score's alignment was not clean, another alignment of the gene, or one made again on its place, is and was confirmed: it is the copy); `stops` (a stop inside its translation); `mismatch` (its translation is not that protein: under 90% of its 5-mers in it); `-` for a genome of genome record 1 (format 6; [methods.md](methods.md)) |
 | `cross` | the species of another clade whose genome holds this copy's sequence (90% or more): for a copy another clade's (`own_species` f), its source; for an undecided one, the other holder; else `-` (format 6) |
 | `choice` | how the copy was chosen among a Duplicated locus' complete copies: `hmm` (the best HMM score's, as before format 6), `lineage` (another, whose own-species verdict fits its lineage where the best one's did not; format 6) |
+| `prokaryote` | its window a GTDB genome's (format 8; [prokaryote_screen.tsv](#prokaryote_screentsv-format-8)): `share:top/window hashes:GTDB accession:GTDB species` (`0.73:73/100:RS_GCF_000007125.1:s__Brucella melitensis`: 73 of its window's 100 hashes that genome's), `-` for none, where not screened (the manifest's `inputs.prokaryote_screen` `null`) or for a copy chosen by `lineage` (its window was not the one screened); the flag says which kind: `prokaryote` (`low`, a contaminant's copy) or `prokaryote_mag` (`medium`, the eukaryote's own gene a GTDB MAG holds) |
 
-A copy is `low` where a check calls it another organism's or not the locus: `own_species` (f), `fcs` (FCS-GX's EXCLUDE,
+A copy is `low` where a check calls it another organism's or not the locus: `own_species` (f), `prokaryote` (format 8:
+its window a GTDB genome's), `fcs` (FCS-GX's EXCLUDE,
 TRIM or FIX), `window_prokaryote` (tiara's bacteria or archaea), `paralog` (format 6: a marker copy whose best profile
 is a decoy's, EFL called as EF-1a by a genome run before that decoy). It is `medium` where something may be wrong:
 `fragmented`, `duplicated` (since 2026-11-10 not in a genome whose `duplication` is `haplotypes`, `haplotigs` or
 `wgd_or_polyploid`: two copies are that genome's truth, its `status` and `copies` still say so), `rescued` (the rescue
 pass': its span may fall short of the gene's ends), `joined` (its `model` joined: pieces on several contigs, their
 order inferred; since 2026-11-14), `length_short` or
-`length_long`, `gap`, `contig_edge` (under 1,000 bases), `window_organelle`, `fcs_review`, `transcript`, and since
+`length_long`, `gap`, `contig_edge` (under 1,000 bases), `window_organelle`, `fcs_review`, `transcript`, `prokaryote_mag`
+(format 8: a GTDB MAG holds the eukaryote's gene), and since
 format 6 `internal_stops`, `cds_mismatch` and `cross_shared` (its sequence held by another clade's genome too, and
 neither clade's other species tell whose it is). It is `unverified` where none of these holds but `own_species` is `-`
 (`own_species_undecided`; `medium` until format 6). Else `high`.
@@ -777,6 +840,34 @@ there; one without a row was not.
 | `other_taxid`, `other_name` | a hybrid's other parent, `-` |
 | `note` | the other parent's figures; the other named species a merged isolate also fits; which of an isolate pair merged; why a merge was undone; `-` |
 
+- `species_pairs.tsv` (format 8, since 2026-11-28; `eukore/species_pairs.py`, unless `--no_species_pairs`): the pairs
+  of species whose BUSCO and marker copies are near-identical, across every genus, a row each (GTDB's species clusters
+  in spirit). The checks across species (`busco/copies.tsv`'s `own_species`: each locus' copies searched against every
+  other species', vsearch, the first 32 hits of 70% or more) give each copy's identity to its nearest copies of other
+  species; a pair's identity at a locus is the best of their copies' (a species' merged genomes with it), its
+  `median_identity` the lower median over the loci both hold a copy of (`loci_shared`; a shared locus without an
+  identity of 98% or more counted under it). Listed: a median of 98% or more over 5 shared loci or more, and a pair a
+  taxonomy names one species with 5 loci or more 98% alike whatever its median (Hypomyces perniciosus and Mycogone
+  perniciosa: one Open Tree taxon, 96% ANI apart, 58 of 129 loci 98% alike);
+  `same_species` t at 99% or more over 20 or more, or where a taxonomy names the two one species. BUSCO identity cannot
+  tell one species from two young ones (in the
+  2026-11-17 build's barcode gap, a species' own assemblies are 99.6% alike at the median species, a quarter of
+  species under 98.9%, and the nearest congener is 99% alike or more for 45 of 123 species): `reason` and `taxonomy`
+  say which a pair is, the genomes' `ani` and shares whether one holds the other.
+
+| column | |
+|---|---|
+| `taxid_a`, `name_a`, `accession_a`, `taxid_b`, `name_b`, `accession_b` | the two species (`taxid_a` the lower), NCBI's names, their representative genomes |
+| `shared_rank` | the deepest rank their NCBI lineages share: `genus`, `family`, `order`, `class`, `phylum`, `none` |
+| `loci_shared`, `loci_98`, `loci_99` | the loci both hold a copy of; those 98% and 99% alike or more |
+| `median_identity` | the lower median of the shared loci's identities (%, vsearch's, of the coding sequences' first 5,000 bases); `-` for a pair a taxonomy alone lists, its median under 98% (`loci_98` says how many loci reach it) |
+| `same_species` | `t` at 99% or more over 20 shared loci or more, or where a taxonomy names the two one species (`reason` `synonym`), else `f` |
+| `ani`, `share_a`, `share_b` | the genomes' sourmash ANI (max-containment, k 31) and the share of each genome the other holds at it (1: wholly), `-` without both sketches |
+| `reason` | `synonym` (a taxonomy names the two one species: NCBI's synonyms, Open Tree's one taxon or synonym, EUKARYOME's one species), `congeners` (one NCBI genus: one species under two names, or two young species), `genus_synonym` (two genera a taxonomy links, a species of one filed under the other in NCBI's synonyms, or one epithet in both names: a stage-name pair, a species moved), `hybrid_or_polyploid` (one genome holds the other whole, share 0.7 or more, and is half or less in it: a parent of a hybrid or allopolyploid, or a partial assembly), `cross_genus` (two genera nothing links: a misnamed genome, or a synonym no taxonomy holds) |
+| `taxonomy` | what the taxonomies say, `;`-separated (`Open Tree: one taxon, Hypomyces perniciosus (ott5317052)`, `NCBI: genera Drepanopeziza and Marssonina linked by synonyms`, `one epithet (perniciosus, perniciosa)`), `-` for nothing |
+| `keep_accession`, `keep_name` | the representative to keep and the name to merge under: the species a taxonomy accepts (the one naming the other a synonym; Open Tree's name), else a named species over an isolate's (`<Genus> sp. <isolate>`), type material, the better tier, more loci, the older taxid |
+| `note` | why that one is kept, and a word on `cross_genus` and `hybrid_or_polyploid` pairs |
+
 ## intraspecific/ (format 5)
 The barcode gap: for a panel of well-sampled species (`data/intraspecific_panel.tsv`, 40 species), further assemblies
 of each (`--intraspecific`, at most 3: other BioSamples, strains and isolates; `genomes.tsv` lists them with source
@@ -992,6 +1083,15 @@ them). `genomes.tsv`'s
   (Drosophila's R1/R2) is cut before it (`trimmed`'s `flank_insertion`; 106 of that package's ROD units ended 3-5 kb
   past their last region), a flank longer than the rest of its gene could be is cut (`flank_long`). `regions` are
   0-based, the end excluded, as they were.
+- 8 (2026-11-28, Eukore 0.2.8): `busco/copies.tsv`'s and `markers/copies.tsv`'s `prokaryote` (the copy's window a GTDB
+  genome's: `low`, flag `prokaryote`) and `prokaryote_screen.tsv`, the copies' prokaryote screen against GTDB's species
+  representatives; `metadata/species_pairs.tsv`, the species pairs whose copies are near-identical across genera, with
+  the genomes' ANI, what NCBI's, Open Tree's and EUKARYOME's taxonomies say and which to keep; the manifest's
+  `inputs.prokaryote_screen` and `inputs.species_pairs`, and `amended` in a package amended in place (`--stage
+  amend`: a finished package of format 7 given these files and columns and, with `--protal`, protal's genome sketch).
+  A reader of format 7 needs no change: the new column is the last of `copies.tsv`, the new files are new. Why: protal's
+  training run (r226 v44) traced 16-19% of its eukaryote false positives to bacterial reads on copies that were a
+  contaminant's, and 43-48% to reads of one species aligning to a near-identical species of another genus.
 - 2026-11-10, no new format (optional): `reference_screen.tsv` and the manifest's `inputs.references.MIDORI2.screen`
   (and `files`), where the build was given MIDORI2 files; `species.tsv`'s `midori2` no longer names a species by a
   record the screen drops. MIDORI2's later header layout (GB273's: a tab, every NCBI rank as `rank_Name_taxid`) is
