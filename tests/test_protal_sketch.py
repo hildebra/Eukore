@@ -123,6 +123,22 @@ class World:
 
 
 class ProtalSketchTest(unittest.TestCase):
+    def test_genome_files_found_by_one_listing(self):
+        # since 2026-11-28 the genomes' folder listed once, not each file looked for (the 2026-11-28 build: ~29,000
+        # on the shared file system in 11 minutes)
+        from unittest import mock  # noqa: PLC0415
+        with tempfile.TemporaryDirectory() as tmp:
+            for acc in ("GCA_1.1", "GCA_3.1"):
+                open(genomes.genome_file(tmp, acc), "w").close()
+            got = {"GCA_1.1": dict(species_taxid=1, representative="t", source="assembly"),
+                   "GCA_2.1": dict(species_taxid=2, representative="t", source="assembly"),  # its file not there
+                   "GCA_3.1": dict(species_taxid=1, representative="f", source="assembly"),
+                   "GCA_4.1": dict(species_taxid=1, representative="f", source="assembly")}  # nor this one's
+            with mock.patch.object(ps.os.path, "isfile", side_effect=AssertionError("a genome file looked for")):
+                rows, missing = ps.table_rows(got, lambda a: genomes.genome_file(tmp, a))
+            self.assertEqual(([(k, a) for k, a, _p in rows], missing),
+                             ([("GCA_1.1", "GCA_1.1"), ("GCA_1.1", "GCA_3.1")], ["GCA_2.1"]))
+
     def test_the_table_positions_and_command(self):
         with tempfile.TemporaryDirectory() as tmp:
             w = World(tmp)

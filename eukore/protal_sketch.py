@@ -23,6 +23,7 @@ made again from them, and the kept one serves, said stale and why.
 """
 
 import collections
+import contextlib
 import datetime
 import functools
 import json
@@ -61,7 +62,9 @@ def table_rows(genomes, genome_file, left_out=()):
     further assemblies on disk, the species in their representatives' order; missing [the representatives taken
     without a genome file]). genomes: package.collect's {accession: row} (the intraspecific panel's set by then);
     genome_file: accession -> its path; left_out: the accessions whose copies the package leaves out (collect's
-    dropped): their species are not taken."""
+    dropped): their species are not taken. The genomes' folders are listed once each (util.listed; since 2026-11-28:
+    each file looked for, one after another, the 2026-11-28 build's ~29,000 on the shared file system in 11 minutes at
+    no core)."""
     left_out = set(left_out)
     reps, further = {}, collections.defaultdict(list)
     for acc, g in sorted(genomes.items()):
@@ -71,15 +74,18 @@ def table_rows(genomes, genome_file, left_out=()):
             reps[sp] = acc
         elif g.get("representative") != "t" and g.get("source") in FURTHER:
             further[sp].append(acc)
+    paths = {a: genome_file(a) for a in [*reps.values(), *(o for sp in reps for o in further.get(sp, ()))]}
+    with contextlib.ExitStack() as listings:
+        for folder in {os.path.dirname(os.path.abspath(p)) for p in paths.values()}:
+            listings.enter_context(util.listed(folder))
+        there = {a for a, p in paths.items() if util.exists(p)}
     rows, missing = [], []
     for sp, acc in sorted(reps.items(), key=lambda kv: kv[1]):
-        path = genome_file(acc)
-        if not os.path.isfile(path):
+        if acc not in there:
             missing.append(acc)
             continue
-        rows.append((acc, acc, path))
-        rows += [(acc, other, genome_file(other)) for other in further.get(sp, ())
-                 if os.path.isfile(genome_file(other))]
+        rows.append((acc, acc, paths[acc]))
+        rows += [(acc, other, paths[other]) for other in further.get(sp, ()) if other in there]
     return rows, missing
 
 

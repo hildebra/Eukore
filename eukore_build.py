@@ -524,7 +524,8 @@ def pairs_of(opts, src_dir, ncbi, collected, tree=None):
             return None
         node, how = tree._by_name(ncbi, sp, sp, True, tree.ncbi_names(ncbi, sp), add=False)
         return tree.text(node) if node and how in ("species", "synonym") else None
-    return species_pairs.annotate(rows, ncbi, info, species_pairs.sketch_reader(opts.work), ott, eukaryome_of, say)
+    return species_pairs.annotate(rows, ncbi, info, species_pairs.sketch_reader(opts.work), ott, eukaryome_of, say,
+                                  threads=opts.threads)
 
 
 def amend_stage(opts):

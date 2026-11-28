@@ -169,9 +169,9 @@ def _screen_one(args):
     return prokaryote_screen.screen_genome(work, acc, src_dir)
 
 
-def pairs(package_dir, work, ncbi, ott=None, log=print):
+def pairs(package_dir, work, ncbi, ott=None, log=print, threads=1):
     """The species pairs of the package (species_pairs.py) from the kept checks (WORK/qc/busco/) -> rows, or None
-    where none are kept."""
+    where none are kept; their genomes' sketches read `threads` at once."""
     folder = os.path.join(work, "qc", "busco")
     rows = genome_rows(package_dir)
     species_of = {a: g["species_taxid"] for a, g in rows.items()}
@@ -195,7 +195,8 @@ def pairs(package_dir, work, ncbi, ott=None, log=print):
     taxids = {r[k] for r in listed for k in ("taxid_a", "taxid_b")}
     names = {ncbi.name.get(t, "") for t in taxids}
     ott_data = species_pairs.read_ott(ott, taxids, names) if ott else None
-    return species_pairs.annotate(listed, ncbi, info, species_pairs.sketch_reader(work), ott_data, eukaryome.get, log)
+    return species_pairs.annotate(listed, ncbi, info, species_pairs.sketch_reader(work), ott_data, eukaryome.get, log,
+                                  threads=threads)
 
 
 LOW_FLAGS = ("own_species", "prokaryote", "fcs", "window_prokaryote", "paralog", "poor_genome")  # copy_confidence's
@@ -313,7 +314,7 @@ def run(package_dir, work, src_dir, ncbi, genomes_folder, protal=None, sketch_op
             log(f"amend: prokaryote screen: {summary['copies']:,} copies of {summary['species']:,} species flagged "
                 f"(by supergroup {summary['by_supergroup']})")
     if not no_pairs:
-        rows = pairs(package_dir, work, ncbi, ott, log)
+        rows = pairs(package_dir, work, ncbi, ott, log, threads)
         if rows is not None:
             os.makedirs(os.path.join(package_dir, "metadata"), exist_ok=True)
             package._tsv(os.path.join(package_dir, species_pairs.TABLE), species_pairs.COLUMNS, rows)

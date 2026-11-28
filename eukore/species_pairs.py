@@ -47,6 +47,7 @@ loci, the older taxid.
 
 import array
 import collections
+import functools
 import glob
 import gzip
 import os
@@ -55,7 +56,7 @@ import tarfile
 
 import numpy as np
 
-from . import store
+from . import store, util
 
 RECORD_MIN = 98.0      # a locus' identity kept at this or more (under it: below PAIR_MIN, which a median needs alone)
 PAIR_MIN = 98.0        # listed at this median identity or more
@@ -310,27 +311,35 @@ def shared_rank(ncbi, a, b, cache=None):
     return ("none", "phylum", "class", "order", "family", "genus")[d]
 
 
-def annotate(rows, ncbi, info, sketch_of=None, ott=None, eukaryome_of=None, log=print):
+def read_sketches(sketch_of, accessions, threads=1):
+    """{accession: sketch_of(accession)} of the distinct accessions (None and - left out), `threads` at once by a pool
+    of processes (util.ordered; sketch_of then a module's function, e.g. sketch_reader's), else one after another."""
+    wanted = list(dict.fromkeys(a for a in accessions if a not in (None, "-"))) if sketch_of else []
+    return dict(zip(wanted, util.ordered(sketch_of, wanted, max(1, min(threads, len(wanted))))))
+
+
+def annotate(rows, ncbi, info, sketch_of=None, ott=None, eukaryome_of=None, log=print, threads=1):
     """rows_of's rows completed (COLUMNS): names, accessions, the shared rank, the sketches' ANI and shares
     (sketch_of: accession -> same_species.read_sketch's or None), what taxonomies say, the reason and which to keep.
-    info: {species taxid: dict(accession, name, tier, type_material, loci)} of the species' representatives."""
+    info: {species taxid: dict(accession, name, tier, type_material, loci)} of the species' representatives.
+    threads: the listed pairs' sketches read so many at once (read_sketches; since 2026-11-28: one after another, as
+    the loop came to them, from each packed done genome on the shared file system: the 2026-11-28 build's 41,894
+    pairs took 33 minutes at 0.4 cores)."""
     from .same_species import ani_of, containments, isolate_named  # noqa: PLC0415
-    cache, rank_cache, sketches = {}, {}, {}
+    cache, rank_cache = {}, {}
     genera = {genus_of(ncbi, r[k], cache) for r in rows for k in ("taxid_a", "taxid_b")}
     links = genus_links(ncbi, genera) if rows else {}
-
-    def sketch(acc):
-        if acc not in sketches:
-            sketches[acc] = sketch_of(acc) if sketch_of and acc not in (None, "-") else None
-        return sketches[acc]
-
-    out = []
+    listed = []  # what taxonomies say first: a candidate none names one species is not listed, nor its sketches read
     for r in rows:
-        a, b = r["taxid_a"], r["taxid_b"]
-        candidate = r.get("candidate", False)
-        species, genus, accepted = backing(a, b, ncbi, ott, eukaryome_of, links, cache)
-        if candidate and not species:  # under PAIR_MIN, and no taxonomy names the two one species: not listed
+        species, genus, accepted = backing(r["taxid_a"], r["taxid_b"], ncbi, ott, eukaryome_of, links, cache)
+        if r.get("candidate", False) and not species:  # under PAIR_MIN, and no taxonomy names the two one species
             continue
+        listed.append((r, species, genus, accepted))
+    sketches = read_sketches(sketch_of, [info.get(r[k], {}).get("accession", "-") for r, *_x in listed
+                                         for k in ("taxid_a", "taxid_b")], threads)
+    out = []
+    for r, species, genus, accepted in listed:
+        a, b = r["taxid_a"], r["taxid_b"]
         ia, ib = info.get(a, {}), info.get(b, {})
         na, nb = ncbi.name.get(a, ia.get("name", str(a))), ncbi.name.get(b, ib.get("name", str(b)))
         row = dict(r, name_a=na, name_b=nb, accession_a=ia.get("accession", "-"), accession_b=ib.get("accession", "-"),
@@ -338,7 +347,7 @@ def annotate(rows, ncbi, info, sketch_of=None, ott=None, eukaryome_of=None, log=
         row.pop("candidate", None)
         if species:  # a taxonomy names them one species: the same species whatever their copies' identity
             row["same_species"] = "t"
-        xa, xb = sketch(row["accession_a"]), sketch(row["accession_b"])
+        xa, xb = sketches.get(row["accession_a"]), sketches.get(row["accession_b"])
         whole = None
         if xa is not None and xb is not None:
             c_ab, c_ba = containments(xa, xb)
@@ -409,12 +418,15 @@ def summary(rows, supergroup_of=None):
 
 
 def sketch_reader(work):
-    """accession -> its done genome's sourmash sketch (same_species.read_sketch), or None."""
+    """accession -> its done genome's sourmash sketch (same_species.read_sketch), or None: a module's function with
+    its WORK, which a pool's worker can be given (read_sketches)."""
+    return functools.partial(done_sketch, work)
+
+
+def done_sketch(work, acc):
+    """A done genome's sourmash sketch (same_species.read_sketch), or None."""
     from .genomes import done_dir  # noqa: PLC0415
     from .metadata import SKETCH  # noqa: PLC0415
     from .same_species import read_sketch  # noqa: PLC0415
-
-    def read(acc):
-        got = store.members(done_dir(work, acc), (SKETCH,))
-        return read_sketch(got.get(SKETCH)) if got else None
-    return read
+    got = store.members(done_dir(work, acc), (SKETCH,))
+    return read_sketch(got.get(SKETCH)) if got else None

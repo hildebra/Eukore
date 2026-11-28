@@ -340,6 +340,33 @@ class TestPairs(unittest.TestCase):
         self.assertEqual(out[0]["reason"], "hybrid_or_polyploid")
         self.assertEqual((out[0]["share_a"], out[0]["share_b"]), ("0.400", "1.000"))
 
+    def test_sketches_read_by_a_pool(self):
+        # since 2026-11-28 the listed pairs' sketches are read `threads` at once by a pool of processes (one after
+        # another until then: 41,894 pairs in 33 minutes at 0.4 cores); the rows the same either way
+        from eukore import genomes, metadata  # noqa: PLC0415
+        hashes = {"G4932": range(0, 1000), "G27291": range(0, 400), "G101": range(5000, 5600),
+                  "G111": range(5100, 5700)}
+        with tempfile.TemporaryDirectory() as work:
+            for acc, mins in hashes.items():
+                folder = genomes.done_dir(work, acc)
+                os.makedirs(folder)
+                sig = [{"name": acc, "signatures": [{"ksize": 31, "molecule": "DNA", "max_hash": MAX_HASH,
+                                                     "mins": list(mins)}]}]
+                with gzip.open(os.path.join(folder, metadata.SKETCH), "wt") as fh:
+                    json.dump(sig, fh)
+            rows = sp.rows_of(self.identities([(4932, 27291, 99.5), (101, 111, 99.9)]).pairs(), {})
+            info = {t: dict(accession=f"G{t}") for t in (4932, 27291, 101, 111)}
+            info[999] = dict(accession="G999")  # no pair of its: not read
+            reader = sp.sketch_reader(work)
+            serial = sp.annotate(rows, self.ncbi, info, reader, log=lambda *_a: None)
+            pooled = sp.annotate(rows, self.ncbi, info, reader, log=lambda *_a: None, threads=3)
+            self.assertEqual(pooled, serial)
+            by_pair = {(r["taxid_a"], r["taxid_b"]): r for r in pooled}
+            self.assertEqual((by_pair[(4932, 27291)]["reason"], by_pair[(4932, 27291)]["share_b"]),
+                             ("hybrid_or_polyploid", "1.000"))
+            self.assertNotEqual(by_pair[(101, 111)]["ani"], "-")
+            self.assertEqual(set(sp.read_sketches(reader, ["G101", "-", None, "G101", "G111"], 2)), {"G101", "G111"})
+
     def test_from_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name, lines in (("1at2759.abc.hits.gz", ["A\tB\t99.5", "B\tA\t99.7"]),
