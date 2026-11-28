@@ -501,7 +501,9 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
     sketch reads only the genomes on disk: on a WORK whose last build pruned them, `tools/eukore.sh build` and
     `final` (since 2026-11-28) submit a download job before the final job when `FINAL_OPTS` give `--protal`, which
     fetches the newest finished package's representatives the prune deleted (`--stage amend --amend_fetch` of that
-    package; GTDB's sketches too), and the final job's prune cuts them back after;
+    package; GTDB's sketches too), and the final job's prune cuts them back after. A rebuild into a new `OUT` names
+    the last package with `SKETCH_FROM` in the settings (`none`: only the genomes on disk); where WORK holds done
+    genomes and no package is found, `build` and `final` stop and say so rather than sketch a part;
   - prunes `OUT/genomes` to `--keep_gb` where given (the model species first, then the smallest); without it, no
     genome file is deleted (since 2026-11-08). The rRNA donors and the intraspecific panel's assemblies are pruned
     with them (since 2026-11-16: with `--keep_gb` deleted once done, whatever the room); annotations, assembly

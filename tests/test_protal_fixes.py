@@ -458,6 +458,7 @@ class TestAmend(unittest.TestCase):
             with open(conf, "w", newline="\n") as fh:
                 fh.write(f"PDIR=/p\nWORK={tmp}/w\nOUT={out}\nGEN=/g\nVERSION=2026.12\nLOGS={tmp}/runs\nTASKS=3\n"
                          "FINAL_OPTS=(--keep_gb 1000 ${TEST_PROTAL:+--protal /bin/protal})\n"
+                         "SKETCH_FROM=${TEST_SKETCH_FROM:-}\n"
                          "FETCH_OPTS=(--downloads 12)\nSBATCH_FETCH=(-p download)\nSBATCH_FINAL=(--mem=800G)\n")
             env = {k: v for k, v in os.environ.items() if not k.startswith(("SLURM_", "EUKORE_")) and k != "AFTER"}
             env.update(PATH=bin_dir + os.pathsep + env["PATH"], CALLS=log, EUKORE_CONF=conf, TEST_PROTAL="1")
@@ -471,16 +472,33 @@ class TestAmend(unittest.TestCase):
                     os.remove(log)
                 return got, calls
 
-            def package(version, age):
-                os.makedirs(os.path.join(out, f"Eukore_{version}"))
-                path = os.path.join(out, f"Eukore_{version}", "manifest.json")
+            def package(version, age, folder=out):
+                os.makedirs(os.path.join(folder, f"Eukore_{version}"))
+                path = os.path.join(folder, f"Eukore_{version}", "manifest.json")
                 with open(path, "w") as fh:
                     fh.write("{}")
                 os.utime(path, (age, age))
-            # no finished package: a first build's genomes are all on disk, no job for them
+            # no finished package and no done genome: a first build's genomes are all on disk, no job for them
             got, calls = run("final")
             self.assertEqual((got.returncode, len(calls)), (0, 1), got.stderr)
             self.assertIn("no finished package", got.stdout)
+            # done genomes but no package in OUT (2026-11-28: a rebuild into a new OUT): stop, SKETCH_FROM said
+            os.makedirs(os.path.join(tmp, "w", "done"))
+            with open(os.path.join(tmp, "w", "done", "GCA_1.1.zip"), "w") as fh:
+                fh.write("done")
+            got, calls = run("final")
+            self.assertEqual((got.returncode, calls), (1, []), got.stdout)
+            self.assertIn("SKETCH_FROM", got.stderr)
+            got, calls = run("final", TEST_SKETCH_FROM="none")
+            self.assertEqual((got.returncode, len(calls)), (0, 1), got.stderr)
+            self.assertIn("SKETCH_FROM=none", got.stdout)
+            got, calls = run("final", TEST_SKETCH_FROM=f"{tmp}/old/Eukore_2026.09")
+            self.assertEqual((got.returncode, calls), (1, []), got.stdout)
+            self.assertIn("is no finished package", got.stderr)
+            package("2026.09", 500_000, os.path.join(tmp, "old"))
+            got, calls = run("final", TEST_SKETCH_FROM=f"{tmp}/old/Eukore_2026.09/")
+            self.assertEqual((got.returncode, len(calls)), (0, 2), got.stderr)
+            self.assertIn(f"{tmp}/old/Eukore_2026.09's representatives", got.stdout)
             package("2026.10", 1_000_000)
             package("2026.11", 2_000_000)
             package("2026.11_benchmarks", 3_000_000)  # not a package
@@ -505,12 +523,14 @@ class TestAmend(unittest.TestCase):
             got, calls = run("final", TEST_PROTAL="")
             self.assertEqual((got.returncode, len(calls)), (0, 1), got.stderr)
             self.assertNotIn("sketch_genomes", calls[0])
-            # the job itself: --stage amend --amend_fetch of the package it was given, else of the newest
-            for given, version in ((f"{out}/Eukore_2026.10", "2026.10"), ("", "2026.11")):
+            # the job itself: --stage amend --amend_fetch of the package it was given (in its own OUT), else of the
+            # newest
+            for given, folder, version in ((f"{out}/Eukore_2026.10", out, "2026.10"), ("", out, "2026.11"),
+                                           (f"{tmp}/old/Eukore_2026.09/", f"{tmp}/old", "2026.09")):
                 got, calls = run("_sketch_genomes", SLURM_JOB_ID="7", EUKORE_SKETCH_FROM=given)
                 self.assertEqual(got.returncode, 0, got.stderr)
                 self.assertIn("--stage amend", calls[0])
-                self.assertIn(f"--amend_fetch --version {version} --downloads 12", calls[0])
+                self.assertIn(f"--amend_fetch --out {folder} --version {version} --downloads 12", calls[0])
 
     def test_fetch_missing(self):
         """--amend_fetch: the sketch's representatives not on disk fetched (a size unknown, `-`, too), not a poor

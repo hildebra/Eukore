@@ -48,7 +48,7 @@ if [[ ! -f $CONF ]]; then
     echo "no settings at $CONF: copy tools/eukore.conf.example there, or name the file with EUKORE_CONF" >&2
     exit 1
 fi
-TASKS=8; QC_TASKS=0; QC_IDLE=1800; MAMBA_ENV=eukore; GEN=; SOURCES=; SCR=; LOGS=
+TASKS=8; QC_TASKS=0; QC_IDLE=1800; MAMBA_ENV=eukore; GEN=; SOURCES=; SCR=; LOGS=; SKETCH_FROM=
 BUILD_OPTS=(); FETCH_OPTS=(); FINAL_OPTS=(); AMEND_OPTS=(); SBATCH_ALL=(); SBATCH_FETCH=(); SBATCH_PROCESS=(); SBATCH_FINAL=(); SBATCH_QC=()
 BENCH=; BENCH_RESULTS=; BENCH_DOWNLOADS_OPTS=(); BENCH_OPTS=(); FIGURE_OPTS=(); SBATCH_BENCH_DOWNLOADS=()
 SBATCH_BENCH=(); BENCH_AFTER_FINAL=1; BENCH_JOBS=
@@ -176,9 +176,14 @@ wants_sketch() {  # FINAL_OPTS give --protal: the final job makes protal's genom
 }
 
 sketch_package() {  # SKETCH_PACKAGE: the finished package whose representatives protal's sketch takes the genomes of
-    # (PACKAGE where it is finished, else the newest finished OUT/Eukore_*), empty where there is none
+    # (the settings' SKETCH_FROM, else PACKAGE where it is finished, else the newest finished OUT/Eukore_*), empty where
+    # there is none
     local m name
     SKETCH_PACKAGE=
+    if [[ -n ${SKETCH_FROM:-} && $SKETCH_FROM != none ]]; then
+        SKETCH_PACKAGE=${SKETCH_FROM%/}
+        return 0
+    fi
     if [[ -f $PACKAGE/manifest.json ]]; then
         SKETCH_PACKAGE=$PACKAGE
         return 0
@@ -199,12 +204,33 @@ sketch_genomes_job() {  # sketch_genomes_job DEPENDENCY -> SKETCH_JOB (since 202
     # copies' prokaryote screen's): the final job sketches only the genomes on disk, and prunes them again after.
     # Empty where none is needed (no --protal; no finished package: a first build's genomes are all on disk). A job
     # sbatch refuses ends the script before any other is submitted.
+    # SKETCH_FROM of the settings names that package where it is not in OUT (a rebuild into a new OUT), `none`: no
+    # fetch (only the genomes on disk sketched)
     local dep=$1
     SKETCH_JOB=
     wants_sketch || return 0
+    if [[ ${SKETCH_FROM:-} == none ]]; then
+        echo "protal sketch: SKETCH_FROM=none, no pruned genomes fetched again (only the genomes on disk sketched)"
+        return 0
+    fi
     sketch_package
+    if [[ -n ${SKETCH_FROM:-} && ! -f $SKETCH_PACKAGE/manifest.json ]]; then
+        echo "no job submitted: SKETCH_FROM of $CONF, $SKETCH_FROM, is no finished package (no manifest.json)" >&2
+        exit 1
+    fi
     if [[ -z $SKETCH_PACKAGE ]]; then
-        echo "protal sketch: no finished package in $OUT, so no pruned genomes to fetch again for it"
+        # a WORK with done genomes was built before, its genomes likely pruned: say so rather than sketch a part
+        # (2026-11-28: a rebuild into a new OUT found no package there)
+        if [[ -n $(find "$WORK/done" -mindepth 1 -maxdepth 1 -print -quit 2> /dev/null) ]]; then
+            {
+                echo "no job submitted: FINAL_OPTS give --protal and $WORK holds done genomes, but $OUT holds no"
+                echo "finished package whose representatives' pruned genomes to fetch again for the sketch. Set"
+                echo "SKETCH_FROM in $CONF to the last build's package (e.g. SKETCH_FROM=<its OUT>/Eukore_<version>),"
+                echo "or SKETCH_FROM=none to sketch only the genomes on disk."
+            } >&2
+            exit 1
+        fi
+        echo "protal sketch: no finished package in $OUT and no done genome, so no pruned genomes to fetch again"
         return 0
     fi
     export EUKORE_SKETCH_FROM=$SKETCH_PACKAGE  # the job's package: sbatch passes the environment (--export=ALL)
@@ -377,8 +403,10 @@ _sketch_genomes)  # (since 2026-11-28) the genomes protal's sketch takes that th
         echo "no finished package (${from:-none in $OUT}): no genomes to fetch again for protal's sketch" >&2
         exit 1
     fi
-    # --stage amend --amend_fetch of that package (its version after run_stage's: the last one given counts)
-    run_stage amend --amend_fetch --version "${from##*/Eukore_}" ${SCR:+--local_tmp "$SCR"} \
+    # --stage amend --amend_fetch of that package, which may be in another OUT (its folder and version after
+    # run_stage's: the last one given counts; the genomes into GEN all the same)
+    from=${from%/}
+    run_stage amend --amend_fetch --out "${from%/*}" --version "${from##*/Eukore_}" ${SCR:+--local_tmp "$SCR"} \
         ${FETCH_OPTS[@]+"${FETCH_OPTS[@]}"}
     ;;
 _amend)

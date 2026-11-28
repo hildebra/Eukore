@@ -59,7 +59,11 @@ FINAL_OPTS=(--keep_gb 1000)
 # With it, `build` and `final` submit a download job (SBATCH_FETCH, FETCH_OPTS; since 2026-11-28) before the final job:
 # the genomes of the newest finished package's representatives that the last prune deleted are fetched again (~5.9 TB
 # gzipped for every eukaryote, cut back to --keep_gb at the final job's end), as the sketch reads only genomes on disk.
-# A rebuild into a new folder keeps the last package: set VERSION to the new month (e.g. 2026.12) first.
+# A rebuild into a new folder keeps the last package: set VERSION to the new month (e.g. 2026.12) first. Where the last
+# package is not in OUT (a rebuild into a new OUT), name it; `none` fetches nothing (only the genomes on disk
+# sketched). With --protal, done genomes in WORK and no package found, `build` and `final` stop and say so:
+# SKETCH_FROM=/path/to/old/OUT/Eukore_2026.11
+SKETCH_FROM=
 # `bash tools/eukore.sh amend` (since 2026-11-28) gives a finished package without it (format 7) protal's sketch, the
 # copies' prokaryote screen and the species pairs in place: a fetch job (SBATCH_FETCH: GTDB's sketches, the genomes
 # the prune deleted, FETCH_OPTS' --downloads), then the amendment (SBATCH_FINAL) with AMEND_OPTS, FINAL_OPTS' if empty
