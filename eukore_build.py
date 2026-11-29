@@ -561,7 +561,7 @@ def amend_stage(opts):
     amend_mod.run(package_dir, opts.work, opts.sources, ncbi, opts.genomes, binary,
                   dict(kmers=opts.protal_sketch_kmers, mb=opts.protal_sketch_mb, exponent=opts.protal_sketch_exponent),
                   opts.threads, os.path.join(labels.folder_of(opts.sources), labels.OTT_FILE),
-                  no_screen=opts.no_prokaryote_screen, no_pairs=opts.no_species_pairs, log=say)
+                  no_screen=opts.no_prokaryote_screen, no_pairs=opts.no_species_pairs, log=say, memory=opts.memory)
     say(f"amend: {package_dir} amended in {util.duration(time.time() - started)}: {package.check(package_dir) or 'whole'}")
     if opts.keep_gb is not None:  # the genomes fetched again for the sketch cut back as the package stage cuts them
         firsts = {a for r in species.read_table() for a in species.accessions(r)}
@@ -591,7 +591,7 @@ def protal_step(opts, collected, stages):
             path, about = protal_sketch.build(
                 binary, collected["genomes"], functools.partial(genomes.genome_file, os.path.abspath(opts.genomes)),
                 opts.work, opts.protal_sketch_kmers, opts.protal_sketch_mb, opts.threads, collected.get("dropped", ()),
-                say, opts.protal_sketch_exponent)
+                say, opts.protal_sketch_exponent, memory=getattr(opts, "memory", None))
         except Exception as e:  # noqa: BLE001  the package is written without it
             say(f"WARNING: protal sketch failed ({type(e).__name__}: {e}): no protal sketch in the package")
             return None, None
@@ -2383,8 +2383,11 @@ def _main(argv, held):
                         "on -t threads; metadata/protal_sketch.bin, which protal's database builds merge into their "
                         "own; kept in WORK/protal_sketch/ for a rerun; since 2026-11-19; protal 2.3.10 or later since "
                         "2026-11-20). For all eukaryotes ~490 M entries, ~5.9 GB in the package (a release download of "
-                        "its own), ~37 GB of memory while it runs (4 candidates of 19 bytes an entry). Default: none "
-                        "made (protal is not looked for on the PATH)")
+                        "its own). Since 2026-11-29, with protal 2.5.59 or later, BIN sketch --memory_gb: the build's "
+                        "memory (--memory_gb) less its own, every round's candidates as many as that holds (the same "
+                        "sketch in far fewer rounds, each of which reads every genome again); an older protal takes 4 "
+                        "x a species' entries a round (~37 GB). Default: none made (protal is not looked for on the "
+                        "PATH)")
     p.add_argument("--protal_sketch_kmers", type=int, default=protal_sketch.KMERS, metavar="N",
                    help="the protal sketch's entries for a species whose genome is --protal_sketch_mb Mb, growing with "
                         "its genome's size to the power --protal_sketch_exponent, at least N, no upper bound (protal "
@@ -2476,7 +2479,7 @@ def _main(argv, held):
                    help="the process stage's memory, GB: a genome is begun where its run's estimate (~7.5 bytes a "
                         "base of up to 4 Gb, and 3 GB) fits in what the running ones leave (default: SLURM's "
                         f"allocation, else the cgroup's limit, else the node's memory available; {MEMORY_SHARE:.0%}% "
-                        "of it)")
+                        "of it); what the build's process does not hold of it is protal sketch's --memory_gb (--protal)")
     p.add_argument("--downloads", type=int, default=8,
                    help="the fetch stage's genomes and annotations downloaded at a time (default 8), by curl where on "
                         "the PATH (one NCBI connection: ~30-40 MB/s by curl, ~10 by Python's urllib)")

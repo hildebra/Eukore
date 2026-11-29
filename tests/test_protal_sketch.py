@@ -18,6 +18,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -31,6 +32,9 @@ import json, sys
 a = sys.argv[1:]
 if a == ["--version"]:
     print("protal 9.9.9 (stand-in)")
+    sys.exit(0)
+if a == ["sketch", "--help"]:
+    print("protal sketch\n      --candidates arg  ...\n" + ("      --memory_gb arg   The memory ...\n" if TAKES_MEMORY else ""))
     sys.exit(0)
 with open(CALLS, "a") as fh:
     fh.write(json.dumps(a) + "\n")
@@ -100,7 +104,8 @@ class World:
         done(self.work, PANEL, [loci_row("1at2759", "Single", "scf7", 1, 800)])
         done(self.work, ASCARIS, [loci_row("1at2759", "Fragmented", "AL1", 10, 50)], pack=True)
         self.calls = os.path.join(tmp, "calls.jsonl")
-        self.protal = fx.tool(tmp, "protal", PROTAL.replace("CALLS", repr(self.calls)))
+        self.protal = fx.tool(tmp, "protal", PROTAL.replace("CALLS", repr(self.calls)).replace("TAKES_MEMORY", "True"))
+        self.old = fx.tool(tmp, "protal_old", PROTAL.replace("CALLS", repr(self.calls)).replace("TAKES_MEMORY", "False"))
         self.broken = fx.tool(tmp, "protal_broken", BROKEN)
         self.silent = fx.tool(tmp, "protal_silent", SILENT)
         self.said = []
@@ -108,9 +113,9 @@ class World:
     def path(self, acc):
         return genomes.genome_file(self.folder, acc)
 
-    def build(self, protal=None, kmers=ps.KMERS, mb=ps.MB, exponent=ps.EXPONENT):
+    def build(self, protal=None, kmers=ps.KMERS, mb=ps.MB, exponent=ps.EXPONENT, memory=None):
         return ps.build(protal or self.protal, GENOMES, self.path, self.work, kmers=kmers, mb=mb, threads=4,
-                        left_out=[POOR], log=self.said.append, exponent=exponent)
+                        left_out=[POOR], log=self.said.append, exponent=exponent, memory=memory)
 
     def ran(self):
         if not os.path.isfile(self.calls):
@@ -184,6 +189,31 @@ class ProtalSketchTest(unittest.TestCase):
                           w.said)
             self.assertIn("6 BUSCO and marker copies' spans left out", said)
             self.assertIn("1 further assemblies without (none called)", said)
+
+    def test_the_memory(self):
+        # protal's --memory_gb: the build's memory less this process's resident, in GB of 2^30 rounded down to a tenth,
+        # where `BIN sketch --help` names it; an older protal runs as before; the memory is not in the key
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ps, "resident", return_value=2 ** 30):
+            w = World(tmp)
+            w.build(protal=w.old, memory=10 * ps.GB)
+            self.assertEqual(w.ran()[-1][-2:], ["-t", "4"])
+            self.assertIn("takes no --memory_gb (protal 2.5.59 or later)", "\n".join(w.said))
+            w.said.clear()
+            w.build(memory=10 * ps.GB + ps.GB // 4)  # another binary: made again
+            self.assertEqual(w.ran()[-1][-4:], ["-t", "4", "--memory_gb", "9.2"])
+            self.assertIn("protal sketch: --memory_gb 9.2 (the build's 11.0 GB less this process's 1.1 GB)", w.said)
+            self.assertEqual(len(w.ran()), 2)  # `sketch --help` is not a sketch
+            w.said.clear()
+            path, about = w.build(memory=50 * ps.GB)
+            self.assertEqual((len(w.ran()), about["state"]), (2, "reused"))
+            self.assertNotIn("memory_gb", "\n".join(w.said))  # nothing worked out for a sketch kept
+            w.said.clear()
+            os.remove(path)
+            w.build(memory=int(1.5 * ps.GB))  # under MEMORY_LEAST left: none
+            self.assertEqual(w.ran()[-1][-2:], ["-t", "4"])
+            self.assertIn("leaves under 1 GB: protal sketch runs without --memory_gb", "\n".join(w.said))
+        self.assertEqual(ps.memory_for(4 * ps.GB, [].append, held=0), 4.0)
+        self.assertIsNone(ps.memory_for(None, [].append))
 
     def test_a_representative_without_copies_is_said(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -335,13 +365,14 @@ class ProtalSketchTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(eukore_build.protal_step(opts, collected, stages), (None, None))
             self.assertIn("no such program", out.getvalue())
-            opts.protal = w.protal
-            with contextlib.redirect_stdout(io.StringIO()) as out:
+            opts.protal, opts.memory = w.protal, 8 * ps.GB  # the build's memory: protal's --memory_gb
+            with contextlib.redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.object(ps, "resident", return_value=ps.GB):
                 writer, about = eukore_build.protal_step(opts, collected, stages)
             self.assertEqual((about["kmers"], about["species"], [s for s, _t in stages]),
                              (7, 2, ["protal genome sketch"] * 2))
-            self.assertEqual(w.ran()[-1][-12:], ["--kmers", "7", "--kmers_mb", "100", "--kmers_exponent", "1.0",
-                                                "--kmers_min", "7", "--kmers_max", "0", "-t", "3"])
+            self.assertEqual(w.ran()[-1][-14:], ["--kmers", "7", "--kmers_mb", "100", "--kmers_exponent", "1.0",
+                                                "--kmers_min", "7", "--kmers_max", "0", "-t", "3", "--memory_gb", "7"])
             part = os.path.join(tmp, "part")
             writer(part)
             self.assertTrue(os.path.isfile(os.path.join(part, ps.IN_PACKAGE)))

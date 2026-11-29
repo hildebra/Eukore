@@ -281,8 +281,9 @@ def supergroup_of(ncbi):
 
 
 def run(package_dir, work, src_dir, ncbi, genomes_folder, protal=None, sketch_options=None, threads=1, ott=None,
-        no_screen=False, no_pairs=False, log=print):
-    """The amendment (module docstring) -> the manifest written."""
+        no_screen=False, no_pairs=False, log=print, memory=None):
+    """The amendment (module docstring) -> the manifest written. memory: the bytes the run may use (protal's
+    --memory_gb made of it: protal_sketch.build)."""
     if package.read(package_dir) is None:
         raise SystemExit(f"--stage amend: {package_dir}: no finished package (no manifest)")
     from . import genomes as genomes_mod  # noqa: PLC0415
@@ -295,7 +296,7 @@ def run(package_dir, work, src_dir, ncbi, genomes_folder, protal=None, sketch_op
         path, about = protal_sketch.build(protal, rows, lambda a: genomes_mod.genome_file(genomes_folder, a), work,
                                           options.get("kmers", protal_sketch.KMERS), options.get("mb", protal_sketch.MB),
                                           threads, left_out(rows, held), log,
-                                          options.get("exponent", protal_sketch.EXPONENT))
+                                          options.get("exponent", protal_sketch.EXPONENT), memory=memory)
         inputs["protal_sketch"] = about
         if path:
             protal_sketch.into_package(path, package_dir)

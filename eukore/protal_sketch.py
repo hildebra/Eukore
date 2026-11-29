@@ -15,6 +15,13 @@ are left out (protal's alignment covers those genes): each copy's span on its co
 all, from its genome's loci.tsv and alternates.tsv in WORK/done (positions; a copy joined across contigs gives its best
 piece's span alone, as loci.tsv does). A species' entries scale with its representative's size (entries()).
 
+Its memory (since 2026-11-29): protal 2.5.59's `sketch --memory_gb` sets every round's candidates by the memory
+given (the same sketch in far fewer rounds; until then 4 x a species' entries a round, and each round reads every genome
+again: the DB0.5 build's 27,749 genomes, 6.2 TB, took ~3 h a round and went on past round 5). The build passes the
+memory it may use (its --memory_gb, else 85% of SLURM's allocation: opts.memory) less its own resident memory
+(memory_for), where `BIN sketch --help` names the option (takes_memory); an older protal runs without it. The memory
+changes no entry, so the key leaves it out.
+
 Its rerun cache (build), WORK/protal_sketch/: genomes.tsv and gene_positions.tsv (protal's --genomes and
 --gene_positions), key.json (KEY: the binary's real path, size and mtime, the entries' options, the two files' MD5s;
 and what made the sketch), sketch.log (protal's output) and protal_sketch.bin. A rerun with the same key reuses the
@@ -27,6 +34,7 @@ import contextlib
 import datetime
 import functools
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -55,6 +63,8 @@ FURTHER = ("assembly", "intraspecific", "merged")
 POSITION_COLUMNS = ("contig", "start", "end", "genome", "locus")  # protal reads contig, start, end (1-based, inclusive)
 SUMMARY = "protal sketch: "        # protal's summary line starts so and holds "in the sketch ("
 VERSION_SECONDS = 60
+GB = 2 ** 30                       # protal's --memory_gb counts GB of 2^30 bytes
+MEMORY_LEAST = 1.0                 # GB: with less left for protal, no --memory_gb (its rounds as without one)
 
 
 def table_rows(genomes, genome_file, left_out=()):
@@ -144,6 +154,43 @@ def version_of(binary):
     return lines[0] if done.returncode == 0 and lines else None
 
 
+def takes_memory(binary):
+    """Whether `BIN sketch --help` names --memory_gb (protal 2.5.59 or later)."""
+    try:
+        done = subprocess.run([binary, "sketch", "--help"], capture_output=True, text=True, timeout=VERSION_SECONDS,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "--memory_gb" in (done.stdout or "") + (done.stderr or "")
+
+
+def resident(proc="/proc"):
+    """This process's resident memory, bytes, or None without /proc."""
+    try:
+        with open(os.path.join(proc, "self", "statm")) as fh:
+            return int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+
+
+def memory_for(memory, log=print, held=None):
+    """protal sketch's --memory_gb: memory (bytes the build may use: opts.memory) less held (this process's resident
+    memory, by default read now), in GB of 2^30 rounded down to a tenth -> that, or None where memory is not known or
+    less than MEMORY_LEAST is left. Said in the log either way."""
+    if not memory:
+        log("protal sketch: the build's memory not known (--memory_gb): protal sketch runs without --memory_gb")
+        return None
+    held = resident() if held is None else held
+    held = held if held and held > 0 else 0
+    gb = math.floor((memory - held) / GB * 10) / 10
+    whence = f"the build's {util.size_text(memory)}" + (f" less this process's {util.size_text(held)}" if held else "")
+    if gb < MEMORY_LEAST:
+        log(f"protal sketch: {whence} leaves under {MEMORY_LEAST:g} GB: protal sketch runs without --memory_gb")
+        return None
+    log(f"protal sketch: --memory_gb {gb:g} ({whence})")
+    return gb
+
+
 def read_key(folder):
     """The kept sketch's key.json ({key, about}), or None."""
     try:
@@ -210,11 +257,13 @@ def about_of(kept, state, stale=None):
     return out
 
 
-def build(binary, genomes, genome_file, work, kmers=KMERS, mb=MB, threads=1, left_out=(), log=print, exponent=EXPONENT):
+def build(binary, genomes, genome_file, work, kmers=KMERS, mb=MB, threads=1, left_out=(), log=print, exponent=EXPONENT,
+          memory=None):
     """protal's sketch of the package's species (module docstring), made by binary in WORK/protal_sketch/ or kept from
     an earlier run -> (its path, or None where there is none: a failure is said, never raised past here; the
     manifest's inputs.protal_sketch, or None). genomes, genome_file, left_out: table_rows'; kmers, mb, exponent:
-    entries'."""
+    entries'; memory: the bytes the build may use (opts.memory), protal's --memory_gb made of it as protal starts
+    (memory_for) where the binary takes the option."""
     folder = os.path.join(work, FOLDER)
     os.makedirs(folder, exist_ok=True)
     sketch, partial = os.path.join(folder, SKETCH), os.path.join(folder, SKETCH + PARTIAL)
@@ -263,6 +312,13 @@ def build(binary, genomes, genome_file, work, kmers=KMERS, mb=MB, threads=1, lef
     cmd = [binary, "sketch", "--genomes", os.path.join(folder, TABLE), "--out", partial,
            "--gene_positions", os.path.join(folder, POSITIONS)] \
         + [a for k, v in options.items() for a in (f"--{k}", str(v))] + ["-t", str(max(1, threads))]
+    if memory:
+        if takes_memory(binary):
+            memory_gb = memory_for(memory, log)
+            cmd += ["--memory_gb", f"{memory_gb:g}"] if memory_gb else []
+        else:
+            log(f"protal sketch: {binary} takes no --memory_gb (protal 2.5.59 or later): each round takes 4 x a "
+                "species' entries and reads every genome again")
     log("protal sketch: " + " ".join(cmd) + f" (its output: {os.path.join(folder, LOG)})")
     version = version_of(binary)
     try:
