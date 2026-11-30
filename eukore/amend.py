@@ -131,7 +131,7 @@ def fetch_missing(package_dir, genomes_folder, downloads=4, scratch=None, log=pr
     return fetched, failed
 
 
-def screen(package_dir, work, src_dir, threads=1, log=print):
+def screen(package_dir, work, src_dir, threads=1, log=print, ncbi=None):
     """The package's copies' windows screened -> (rows: prokaryote_screen.COLUMNS of every copy a GTDB genome shares
     a hash with, the index' state), or (None, None) without the index."""
     state = prokaryote_screen.index(src_dir, threads, log)
@@ -154,19 +154,26 @@ def screen(package_dir, work, src_dir, threads=1, log=print):
                     exons[f[a]][f[lo]] = f[ex]
     out = []
     progress = util.Progress("genomes screened", [1] * len(accessions), log, 600, "", 1)
-    for acc, got in zip(accessions, util.ordered(_screen_one, [(work, a, src_dir) for a in accessions],
-                                                 max(1, threads))):
+    for acc, got in zip(accessions, util.ordered(
+            _screen_one, [(work, a, src_dir, rows.get(a, {}).get("source") == "tsa") for a in accessions],
+            max(1, threads))):
         for locus, hit in sorted(got.items()):
             if locus in held[acc] and (acc, locus) not in lineage:
                 out.append(dict(hit, accession=acc, species_taxid=rows.get(acc, {}).get("species_taxid", "-"),
                                 set=held[acc][locus], locus=locus, exons=exons[acc].get(locus, "-")))
         progress.step(1)
+    if ncbi is not None:  # a copy's hashes that copies of species of many phyla hold: eukaryote DNA (since 2026-11-30)
+        common, unflagged = prokaryote_screen.eukaryote_common(
+            [(r["species_taxid"], r) for r in out if str(r["species_taxid"]).isdigit()],
+            prokaryote_screen.phylum_of(ncbi), prokaryote_screen.index_of(src_dir))
+        log(f"amend: {len(common):,} copy hashes held by copies of species of more than "
+            f"{prokaryote_screen.EUKARYOTE_PHYLA} phyla (eukaryote DNA): {unflagged:,} copies no longer flagged")
     return out, state
 
 
 def _screen_one(args):
-    work, acc, src_dir = args
-    return prokaryote_screen.screen_genome(work, acc, src_dir)
+    work, acc, src_dir, transcriptome = args
+    return prokaryote_screen.screen_genome(work, acc, src_dir, transcriptome)
 
 
 def pairs(package_dir, work, ncbi, ott=None, log=print, threads=1):
@@ -302,7 +309,7 @@ def run(package_dir, work, src_dir, ncbi, genomes_folder, protal=None, sketch_op
             protal_sketch.into_package(path, package_dir)
             what["added"].append(protal_sketch.IN_PACKAGE)
     if not no_screen:
-        rows, state = screen(package_dir, work, src_dir, threads, log)
+        rows, state = screen(package_dir, work, src_dir, threads, log, ncbi)
         if rows is not None:
             package._tsv(os.path.join(package_dir, prokaryote_screen.TABLE), prokaryote_screen.COLUMNS, rows)
             flagged = {(r["accession"], r["locus"]): (prokaryote_screen.copy_value(r), r.get("kind", "-")) for r in rows

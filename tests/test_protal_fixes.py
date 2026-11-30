@@ -18,6 +18,7 @@ import random
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 import zipfile
 
@@ -155,7 +156,16 @@ class TestScreenRules(unittest.TestCase):
         self.assertEqual(ps.kind_of(True, "3", "isolate"), ps.CONTAMINANT)  # an isolate's genome holds no eukaryote
         self.assertEqual(ps.kind_of(True, "-", "derived from single cell"), ps.CONTAMINANT)
         self.assertEqual(ps.kind_of(False, "3", "derived from metagenome"), "-")
+        # a transcriptome's copy: its pieces are no introns (since 2026-11-30)
+        self.assertEqual(ps.kind_of(True, "2", "derived from metagenome", transcriptome=True), ps.CONTAMINANT)
+        self.assertEqual(ps.kind_of(True, "1", "derived from metagenome", True, True), ps.CONTAMINANT)
         self.assertEqual(ps.flags_of(ps.CONTAMINANT), ("low", "prokaryote"))
+        # a species' phylum (eukaryote_common's groups); a protist without one: two below Eukaryota (Alveolata)
+        ncbi = types.SimpleNamespace(
+            merged={}, rank_ids=lambda t: {"phylum": 6656} if t == 7227 else {},
+            ancestors=lambda t: iter([5911, 5878, 33630, 2698737, 2759, 131567, 1] if t == 5911 else [t, 1]))
+        of = ps.phylum_of(ncbi)
+        self.assertEqual((of(7227), of("5911"), of(42)), (6656, 33630, 42))
         self.assertEqual(ps.flags_of(ps.EUKARYOTE_IN_GTDB), ("medium", "prokaryote_mag"))
 
     def test_summary(self):
@@ -201,6 +211,31 @@ class TestScreen(unittest.TestCase):
         self.assertGreater(hit["copy_hashes"], 0)
         self.assertTrue(ps.copy_value(hit).endswith(":RS_GCF_000007125.1:s__Brucella melitensis"))
 
+    def test_eukaryote_common(self):
+        # a copy's hashes that copies of species of more than 2 phyla hold: a conserved eukaryote gene's (H3 on one
+        # GTDB genome in 143 species, DB0.5), no evidence; within 2 phyla (Wolbachia's arthropods and nematodes) kept
+        seq = OTHER_BACTERIUM[900:2400]
+
+        def hits(species):
+            return [(sp, ps.screen_windows({"1at2759|t|1-1500": seq}, {"1at2759": ("t", 1, 1500, "1")},
+                                           self.idx)["1at2759"]) for sp in species]
+        two = hits((1, 2, 3))
+        self.assertEqual(ps.eukaryote_common(two, {1: "a", 2: "a", 3: "b"}.get, self.idx), (set(), 0))
+        self.assertTrue(all(h["flagged"] == "t" and h["eukaryote_hashes"] == 0 for _s, h in two))
+        three = hits((1, 2, 3))
+        common, unflagged = ps.eukaryote_common(three, {1: "a", 2: "b", 3: "c"}.get, self.idx)
+        self.assertEqual((len(common) > 0, unflagged), (True, 3))
+        self.assertTrue(all(h["flagged"] == "f" and h["kind"] == "-" and h["eukaryote_hashes"] > 0
+                            for _s, h in three))
+        self.assertEqual(ps.copy_value(three[0][1]), "-")
+        # a contaminant's contig in assemblies of three phyla: its flanks, the bacterium's DNA, still flag it
+        contig = mutated(BACTERIUM[10_000:70_000], 0.01, 7)
+        wide = [(sp, ps.screen_windows({"1at2759|ctg9|1-60000": contig}, {"1at2759": ("ctg9", 25_001, 26_500)},
+                                       self.idx)["1at2759"]) for sp in (1, 2, 3)]
+        ps.eukaryote_common(wide, {1: "a", 2: "b", 3: "c"}.get, self.idx)
+        self.assertTrue(all(h["flagged"] == "t" and h["gtdb_accession"] == "RS_GCF_000007125.1" for _s, h in wide))
+        self.assertTrue(all(h["prokaryote_hashes"] > 0 for _s, h in wide))
+
     def test_eukaryote_window_not(self):
         got = ps.screen_windows({"1at2759|chr2|1-100000": EUKARYOTE[:100_000]}, {"1at2759": ("chr2", 50_001, 51_000)},
                                 self.idx)
@@ -229,6 +264,10 @@ class TestScreen(unittest.TestCase):
                                 {"1at2759": ("ctg", 10_001, 12_000, "3")}, self.idx)
         self.assertEqual((got["1at2759"]["flagged"], got["1at2759"]["kind"], got["1at2759"]["exons"]),
                          ("t", ps.EUKARYOTE_IN_GTDB, "3"))
+        # the same in a transcriptome: miniprot's pieces of a transcript, a contaminant's (since 2026-11-30)
+        got = ps.screen_windows({"1at2759|ctg|1-30000": OTHER_BACTERIUM[50_000:80_000]},
+                                {"1at2759": ("ctg", 10_001, 12_000, "3")}, self.idx, transcriptome=True)
+        self.assertEqual((got["1at2759"]["flagged"], got["1at2759"]["kind"]), ("t", ps.CONTAMINANT))
 
 
 class TestPairs(unittest.TestCase):

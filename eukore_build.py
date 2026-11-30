@@ -3120,7 +3120,12 @@ def _main(argv, held):
                 screened_rows, supergroup_of=group_of))
             say(f"prokaryote screen: {inputs['prokaryote_screen']['counts']['copies']:,} copies of "
                 f"{inputs['prokaryote_screen']['counts']['species']:,} species flagged, their windows a GTDB genome's "
-                f"(by supergroup {inputs['prokaryote_screen']['counts']['by_supergroup']})")
+                f"(by supergroup {inputs['prokaryote_screen']['counts']['by_supergroup']}); "
+                f"{inputs['prokaryote_screen']['counts']['eukaryote_in_gtdb']['copies']:,} copies a GTDB MAG holds "
+                f"(medium); {inputs['prokaryote_screen']['counts']['eukaryote_hashes']['copies']:,} copies' hashes "
+                f"held by copies of species of more than {prokaryote_screen.EUKARYOTE_PHYLA} phyla left out "
+                f"(eukaryote DNA), {inputs['prokaryote_screen']['counts']['eukaryote_hashes']['not_flagged']:,} of "
+                "them not flagged")
         else:
             inputs["prokaryote_screen"] = None
         inputs["species_pairs"] = None

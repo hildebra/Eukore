@@ -300,14 +300,18 @@ Since 2026-11-28 (where the build had GTDB's sketches, which the fetch stage dow
 shares a k-mer of 31 with a genome of GTDB's species representatives (r226: 143,384 sketches, scaled 1,000), a row
 each (`eukore/prokaryote_screen.py`). The window's k-mers are hashed as sourmash hashes them; a hash of a run of one to
 six bases repeated, of fewer than 12 distinct triplets (`CAAA..A`), or held by GTDB genomes of more than 3 phyla
-(conserved rRNA and tRNA k-mers) is no evidence. Two genomes at ANI a share a^31 of their k-mers (95%: 0.20, 99%:
+(conserved rRNA and tRNA k-mers) is no evidence; nor, since 2026-11-30, a hash of a copy's own span that copies of
+species of more than 2 phyla hold (NCBI phylum; without one, the taxon two below Eukaryota): a conserved eukaryote gene's
+k-mer that a GTDB genome holds as eukaryote DNA (the DB0.5 build flagged 143 species' histone H3 on one GTDB genome
+by one such hash, 34 species' TEF1 on another); a contaminant contig's flanks count whatever eukaryotes hold them (the
+copy is judged again without those hashes; `eukaryote_hashes`). Two genomes at ANI a share a^31 of their k-mers (95%: 0.20, 99%:
 0.73); a eukaryote's gene and a prokaryote's homologue of it (50-70% alike, accepted since 2026-11-05) share none. A copy
 is flagged (`flagged` t, `busco/copies.tsv`'s `prokaryote` given) where one GTDB genome holds 10% or more of its
 window's hashes and 2 or more (the window is that genome's DNA, or its species', at 93% ANI or more over a whole window
 of it), or, in a window of 4 hashes or fewer (a contig or transcript of a few kb), half of them. A flagged copy is of
 one of two `kind`s: `contaminant` (`low`, flag `prokaryote`): the window is a bacterium's DNA in the eukaryote's
 assembly; `eukaryote_in_gtdb` (`medium`, flag `prokaryote_mag`): the copy has introns, or its contig holds another
-copy that has, and the GTDB genome is not an isolate's (a MAG, a single cell's, an environmental sample's): the GTDB
+copy that has (never in a transcriptome, since 2026-11-30: a transcript's pieces are no introns), and the GTDB genome is not an isolate's (a MAG, a single cell's, an environmental sample's): the GTDB
 genome holds the eukaryote's contig, binned with it, and the copy is the eukaryote's own gene (Nannochloris sp. RS's
 contig QAXA01000085.1, with a 3-exon BUSCO, is in the MAG UBA4466). A reader that wants no copy a GTDB genome shares
 leaves out both flags. Rows not flagged hold a few shared hashes (a short stretch of a bacterium's DNA in a eukaryote
@@ -328,6 +332,7 @@ contig, a transfer, an insertion; ~1% of a window's hashes): to look at, not act
 | `gtdb_category` | its NCBI category: `isolate`, `derived from metagenome`, `derived from environmental sample`, `derived from single cell` |
 | `flagged` | `t` where the copy is flagged, else `f` |
 | `kind` | a flagged copy's: `contaminant` (`low`, `prokaryote`) or `eukaryote_in_gtdb` (`medium`, `prokaryote_mag`); `-` where not flagged |
+| `eukaryote_hashes` | (since 2026-11-30) the copy's own hashes left out as eukaryote DNA: copies of species of more than 2 phyla hold them; the other columns count without them (`0`: none; the genome stays named where none is left) |
 
 ## genomes.tsv
 The species' genomes and their other assemblies:

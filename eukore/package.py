@@ -412,7 +412,7 @@ def genome_part(args):
     windows = {}
     if screen:
         from . import prokaryote_screen  # noqa: PLC0415
-        windows = prokaryote_screen.screen_genome(work, acc, screen)
+        windows = prokaryote_screen.screen_genome(work, acc, screen, transcriptome=len(args) > 4 and args[4])
     copies = []
     for r in searched:
         if r["status"] != "Missing":
@@ -475,7 +475,8 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
     made = {}  # {(accession, locus): (protein, internal stops)} of the copies as read (genome_part)
     rrna_rows = {}  # {accession: its saved rRNA extraction} (since 2026-11-11: read again, one genome after another)
     jobs = sorted(job_map.items())
-    parts = util.ordered(genome_part, [(work, acc, job.get("gencode", 1), screen) for acc, job in jobs],
+    parts = util.ordered(genome_part, [(work, acc, job.get("gencode", 1), screen, job.get("kind") == "transcriptome")
+                                       for acc, job in jobs],
                          max(1, min(threads, len(jobs))))
     for (acc, job), part in zip(jobs, parts):
         if part is None:
@@ -627,6 +628,14 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
     for acc, g in genomes.items():
         if g["representative"] == "t" and g.get("source") != "tsa":  # a transcriptome's isoforms are no duplication
             g.update(duplication_of(by_genome.get(acc, []), alt_contigs.get(acc)))
+    if screen:  # a copy's hashes that copies of species of many phyla hold: eukaryote DNA (since 2026-11-30)
+        from . import prokaryote_screen  # noqa: PLC0415
+        screened = [r for r in copy_rows if "_screen" in r]
+        prokaryote_screen.eukaryote_common([(genomes[r["accession"]]["species_taxid"], r["_screen"]) for r in screened],
+                                           prokaryote_screen.phylum_of(ncbi), prokaryote_screen.index_of(screen))
+        for r in screened:
+            r["prokaryote"] = prokaryote_screen.copy_value(r["_screen"])
+            r["prokaryote_kind"] = r["_screen"].get("kind", "-")
     proteins = {}
     for r in copy_rows:
         key = (r["accession"], r["locus"])

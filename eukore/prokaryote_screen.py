@@ -67,7 +67,7 @@ STATE = "state.json"
 TABLE = "prokaryote_screen.tsv"        # in the package
 COLUMNS = ("accession", "species_taxid", "set", "locus", "contig", "window", "window_hashes", "prokaryote_hashes",
            "top_hashes", "share", "ani_estimate", "copy_hashes", "copy_top_hashes", "exons", "gtdb_accession",
-           "gtdb_taxonomy", "gtdb_category", "flagged", "kind")
+           "gtdb_taxonomy", "gtdb_category", "flagged", "kind", "eukaryote_hashes")
 COPY_COLUMN = "prokaryote"             # busco/copies.tsv's: share:top/window hashes:GTDB accession:GTDB species, or -
 FLAG = "prokaryote"                    # a contaminant copy's flag (confidence low)
 MAG_FLAG = "prokaryote_mag"            # a eukaryote's gene a GTDB MAG holds: its flag (confidence medium)
@@ -385,15 +385,17 @@ def judge(n, top):
     return n <= WINDOW_FEW and share >= FEW_SHARE
 
 
-def kind_of(flagged, exons, category, contig_spliced=False):
+def kind_of(flagged, exons, category, contig_spliced=False, transcriptome=False):
     """A flagged copy's kind: EUKARYOTE_IN_GTDB where it has introns (exons 2 or more), or its contig holds another
     copy that has (contig_spliced: the contig is the eukaryote's), and its GTDB genome is not an isolate's (a MAG, a
     single cell's, an environmental sample's: the genome holds the eukaryote's contig, binned with it), else
-    CONTAMINANT; - where not flagged."""
+    CONTAMINANT; - where not flagged. A transcriptome's copy is always CONTAMINANT (since 2026-11-30): a transcript
+    has no introns, its `exons` are miniprot's pieces across a frameshift or a gap (the DB0.5 build: one project's 8
+    transcriptomes on one Hyphococcus genome for 437331at2759, 2 of them taken for the eukaryote's own by 2 pieces)."""
     if not flagged:
         return "-"
-    return EUKARYOTE_IN_GTDB if (spliced(exons) or contig_spliced) and category not in ("isolate", "-", "") \
-        else CONTAMINANT
+    return EUKARYOTE_IN_GTDB if not transcriptome and (spliced(exons) or contig_spliced) \
+        and category not in ("isolate", "-", "") else CONTAMINANT
 
 
 def spliced(exons):
@@ -404,10 +406,11 @@ def spliced(exons):
         return False
 
 
-def screen_windows(windows, spans, idx):
+def screen_windows(windows, spans, idx, transcriptome=False):
     """A genome's windows {name: sequence} and its copies' spans {locus: (contig, start, end[, exons])} (1-based, its
     loci.tsv's) -> {locus: result dict} of the windows whose hashes a GTDB genome holds (none: not in it). The
-    window's flanks and its copy hashed apart. A contig holding a copy with introns is the eukaryote's (kind_of)."""
+    window's flanks and its copy hashed apart. A contig holding a copy with introns is the eukaryote's (kind_of);
+    transcriptome: the genome is a transcriptome (kind_of: its copies' pieces are no introns)."""
     out = {}
     spliced_contigs = {s[0] for s in spans.values() if len(s) > 3 and spliced(s[3])}
     for name, seq in windows.items():
@@ -437,12 +440,85 @@ def screen_windows(windows, spans, idx):
                           top_hashes=top, share=round(share, 3), ani_estimate=round(share ** (1 / K), 4),
                           copy_hashes=n_copy, copy_top_hashes=held_copy.get(g, 0), exons=exons, gtdb_accession=acc,
                           gtdb_taxonomy=tax, gtdb_category=cat, flagged="t" if flagged else "f",
-                          kind=kind_of(flagged, exons, cat, contig in spliced_contigs))
+                          kind=kind_of(flagged, exons, cat, contig in spliced_contigs, transcriptome),
+                          eukaryote_hashes=0,
+                          # for eukaryote_common (no columns): the hashes found, those of the copy, the kind's inputs
+                          _found=[int(h) for h in found], _found_copy=[int(h) for h in np.intersect1d(found, pieces[1])],
+                          _spliced=contig in spliced_contigs, _transcriptome=bool(transcriptome))
     return out
 
 
-def screen_genome(work, accession, src_dir):
-    """A done genome's windows screened (screen_windows) -> {locus: result} ({} without windows or index)."""
+EUKARYOTA = 2759
+EUKARYOTE_PHYLA = 2    # a copy's hash that windows of species of more phyla than this hold: eukaryote DNA (since 2026-11-30)
+
+
+def phylum_of(ncbi):
+    """A species taxid -> its NCBI phylum's taxid; without a phylum (many protists) the taxon two below Eukaryota on its
+    lineage (Sar's Alveolata, ...), else the taxid itself."""
+    cache = {}
+
+    def of(taxid):
+        t = int(taxid)
+        if t not in cache:
+            p = ncbi.rank_ids(t).get("phylum")
+            if p is None:
+                lineage = list(ncbi.ancestors(ncbi.merged.get(t, t)))[::-1]  # root first
+                i = lineage.index(EUKARYOTA) + 2 if EUKARYOTA in lineage else len(lineage)
+                p = lineage[i] if i < len(lineage) else t
+            cache[t] = p
+        return cache[t]
+    return of
+
+
+def eukaryote_common(hits, group_of, idx, most=EUKARYOTE_PHYLA):
+    """The copies' hashes a GTDB genome holds that the copies of species of more than `most` phyla hold too: a
+    eukaryote gene's k-mer, conserved (histone H3, EF-1a, actin, tubulin), which a GTDB genome holds as eukaryote DNA (a
+    MAG binned with a eukaryote's contig, an isolate's assembly with its host's), not evidence of a bacterium in the
+    eukaryote's assembly. hits [(species taxid, screen_windows' result)] are judged again without them, in place
+    (rejudge; `eukaryote_hashes` says how many were left out) -> (the common hashes, the hits flagged before and not
+    now). Only the copy's own hashes are tested: a contaminant contig's flanks, the bacterium's DNA, count whatever
+    eukaryotes hold them (a reagent's bacterium in assemblies of many phyla). Since 2026-11-30: the DB0.5 build flagged
+    143 species' H3 on one GTDB genome (GB_GCA_024225635.1, a Desulforapulum), 34 species' TEF1 on another, each on one
+    hash in a window of 1-2 (WINDOW_FEW): 16% of its flags."""
+    groups = collections.defaultdict(set)
+    for sp, hit in hits:
+        g = group_of(sp)
+        for h in hit.get("_found_copy", ()):
+            groups[h].add(g)
+    common = {h for h, g in groups.items() if len(g) > most}
+    unflagged = 0
+    for _sp, hit in hits:
+        drop = common.intersection(hit.get("_found_copy", ()))
+        if drop:
+            before = hit["flagged"] == "t"
+            rejudge(hit, drop, idx)
+            unflagged += before and hit["flagged"] != "t"
+    return common, unflagged
+
+
+def rejudge(hit, drop, idx):
+    """A screen_windows result judged again without the hashes `drop` (eukaryote_common), in place."""
+    found = np.array(sorted(set(hit["_found"]) - drop), dtype=np.uint64)
+    copy = np.array(sorted(set(hit["_found_copy"]) - drop), dtype=np.uint64)
+    hit.update(eukaryote_hashes=len(drop), prokaryote_hashes=len(found))
+    held = idx.holders(found)
+    if not held:  # its GTDB genome kept, to be read: the hashes it held were the eukaryote's
+        hit.update(top_hashes=0, share=0.0, ani_estimate=0.0, copy_top_hashes=0, flagged="f", kind="-")
+        return
+    g, top = held.most_common(1)[0]
+    acc, tax, cat = idx.genomes[g]
+    n = hit["window_hashes"]
+    share = top / n if n else 0.0
+    flagged = judge(n, top)
+    hit.update(top_hashes=top, share=round(share, 3), ani_estimate=round(share ** (1 / K), 4),
+               copy_top_hashes=idx.holders(copy).get(g, 0), gtdb_accession=acc, gtdb_taxonomy=tax, gtdb_category=cat,
+               flagged="t" if flagged else "f",
+               kind=kind_of(flagged, hit["exons"], cat, hit.get("_spliced", False), hit.get("_transcriptome", False)))
+
+
+def screen_genome(work, accession, src_dir, transcriptome=False):
+    """A done genome's windows screened (screen_windows) -> {locus: result} ({} without windows or index);
+    transcriptome: screen_windows'."""
     from .genomes import done_dir  # noqa: PLC0415
     folder = done_dir(work, accession)
     text = store.text(folder, "windows.fna.gz")
@@ -458,7 +534,7 @@ def screen_genome(work, accession, src_dir):
     for r in store.table(folder, "loci.tsv"):
         if r.get("status") not in (None, "Missing") and str(r.get("start", "")).isdigit():
             spans[r["locus"]] = (r["contig"], int(r["start"]), int(r["end"]), r.get("exons", "-"))
-    return screen_windows(windows, spans, index_of(src_dir))
+    return screen_windows(windows, spans, index_of(src_dir), transcriptome)
 
 
 def copy_value(result):
@@ -487,7 +563,10 @@ def summary(rows, ncbi=None, supergroup_of=None):
         by_group[sg][1].add(r["species_taxid"])
     genera = collections.Counter(
         next((x for x in r["gtdb_taxonomy"].split(";") if x.startswith("g__")), "-") for r in flagged)
+    common = [r for r in rows if int(r.get("eukaryote_hashes") or 0) > 0]
     return dict(copies_screened_with_hits=len(rows), copies=len(flagged),
+                # copies whose own hashes the copies of species of many phyla hold (eukaryote_common; 2026-11-30)
+                eukaryote_hashes=dict(copies=len(common), not_flagged=sum(r.get("flagged") != "t" for r in common)),
                 species=len({r["species_taxid"] for r in flagged}),
                 genomes=len({r["accession"] for r in flagged}),
                 by_set=dict(collections.Counter(r["set"] for r in flagged)),
