@@ -31,7 +31,7 @@ import os
 import statistics
 
 from . import organelle as organelle_mod
-from . import package, qc, rrna, util
+from . import package, qc, rrna, store, util
 
 MIN_ID = 0.5
 COVER = 0.8  # a pair's alignment covers this share of both sequences (since 2026-11-10; of its query since 2026-11-09)
@@ -71,31 +71,45 @@ def organelle_seqs(rows):
     return out
 
 
-def collect(work, extras, organelle_folder):
+DONE_FILES = ("copies.fna", "features.tsv", "loci.tsv", "rrna.tsv")  # what collect reads of a done assembly
+
+
+def read_assembly(item):
+    """(work, accession, organelle folder) -> (its done genome's DONE_FILES {name: text or None}, its organelle genes'
+    rows): one snapshot read of the done genome (store.members, no lock of the process), for threads at once."""
+    from .genomes import done_dir  # noqa: PLC0415
+    work, acc, organelle_folder = item
+    got = store.members(done_dir(work, acc), DONE_FILES) or {}
+    path = organelle_mod.assembly_file(organelle_folder, acc)
+    return ({n: store.decoded(n, got.get(n)) for n in DONE_FILES},
+            organelle_mod.assembly_rows(path) if os.path.isfile(path) else [])
+
+
+def collect(work, extras, organelle_folder, threads=util.READ_THREADS):
     """The panel's further assemblies' results (their done folders, their organelle search files) -> (copy rows
     (COPY_COLUMNS), {accession: {marker: sequence}}, whole copies {accession: {locus: copy}}, rRNA {accession:
-    [(name, sequence)]}, organelle genes {accession: [(name, sequence)]})."""
-    from .genomes import done_dir  # noqa: PLC0415
+    [(name, sequence)]}, organelle genes {accession: [(name, sequence)]}). The assemblies read `threads` at once
+    (read_assembly; since 2026-12-09: one after another, the 2026-11-17 build's 368 in ~20 minutes at no core)."""
     rows, markers, whole, rrna_out, org_out = [], {}, {}, {}, {}
-    for acc, job in sorted(extras.items()):
-        copies = package.done_copies(work, acc)
+    items = sorted(extras.items())
+    for (acc, job), (got, org) in zip(items, util.threaded(read_assembly, [(work, a, organelle_folder)
+                                                                           for a, _j in items], threads)):
+        copies = package.copies_of(got["copies.fna"])
         if not copies:
             continue
         feats = collections.defaultdict(list)
-        for f in package.done_table(work, acc, "features.tsv"):
+        for f in store.table_of(got["features.tsv"]):
             feats[f["locus"]].append((f["kind"], int(f["start"]), int(f["end"])))
         m = {}
-        for r in package.done_table(work, acc, "loci.tsv"):
+        for r in store.table_of(got["loci.tsv"]):
             if r["status"] == "Missing" or r["locus"] not in copies:
                 continue
             rows.append(dict(r, accession=acc, species_taxid=job["species_taxid"]))
             m[r["locus"]] = qc.spliced(copies[r["locus"]], feats[r["locus"]])
         whole[acc] = copies
-        rr = rrna.load(done_dir(work, acc))
+        rr = rrna.loaded(store.table_of(got["rrna.tsv"]))
         m.update(first_rrna(rr))
         rrna_out[acc] = [(f"{acc}_{r['kind']}_{i}", r["sequence"]) for i, r in enumerate(rr, 1)]
-        path = organelle_mod.assembly_file(organelle_folder, acc)
-        org = organelle_mod.assembly_rows(path) if os.path.isfile(path) else []
         m.update(organelle_seqs(org))
         org_out[acc] = [(f"{acc}|{r['gene']}", r["sequence"]) for r in org]
         markers[acc] = m

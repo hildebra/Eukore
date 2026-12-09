@@ -1827,18 +1827,21 @@ def prune(genomes_folder, work, keep_bytes, protected=(), first=()):
     """The kept genomes cut back to keep_bytes once done (since 2026-11-05): `protected` accessions (a host's) kept
     whatever their size, then `first` (the model species'), then the smallest; a genome not done yet kept (pending);
     the rest deleted -> [(accession, bytes, status)], written as genomes_folder/manifest.tsv. A genome's annotation,
-    assembly report and notes stay: small, and its rerun needs them."""
+    assembly report and notes stay: small, and its rerun needs them. The files' sizes and whether each is done are
+    asked READ_THREADS at once (since 2026-12-09: one after another, the 2026-11-17 build's ~33,000 on the shared file
+    system in 14 minutes at no core)."""
     files = [f for f in os.listdir(genomes_folder) if f.endswith(".fna.gz")] if os.path.isdir(genomes_folder) else []
-    order = []
-    for f in files:
-        acc = f[:-len(".fna.gz")]
-        rank_ = 0 if acc in protected else 1 if acc in first else 2
-        order.append((rank_, os.path.getsize(os.path.join(genomes_folder, f)), acc))
-    kept, rows = 0, []
-    for rank_, size, acc in sorted(order):
+    accessions = [f[:-len(".fna.gz")] for f in files]
+
+    def looked(acc):
         # an rRNA donor extracted is done too (since 2026-11-16: deleted at once, whatever the room, and fetched again
         # by its rerun)
-        done = is_done(work, acc) or donor_done(work, acc)
+        return os.path.getsize(genome_file(genomes_folder, acc)), is_done(work, acc) or donor_done(work, acc)
+    facts = dict(zip(accessions, util.threaded(looked, accessions)))
+    order = [(0 if acc in protected else 1 if acc in first else 2, facts[acc][0], acc) for acc in accessions]
+    kept, rows = 0, []
+    for rank_, size, acc in sorted(order):
+        done = facts[acc][1]
         if rank_ == 0 or not done or kept + size <= keep_bytes:
             kept += size
             rows.append((acc, size, "kept" if done or rank_ == 0 else "pending"))

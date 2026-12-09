@@ -1618,8 +1618,13 @@ def load(folder):
     """A genome's saved extraction (folder: its done folder, or the packed genome's, store.py) -> extract_genome's
     rows ([] where there is none; contig_length and introns None in one saved before format 4)."""
     from . import store  # noqa: PLC0415
+    return loaded(store.table(folder, "rrna.tsv"))
+
+
+def loaded(table):
+    """A genome's saved rrna.tsv's rows (store.table's) -> load's rows."""
     rows = []
-    for f in store.table(folder, "rrna.tsv"):
+    for f in table:
         length = f.get("contig_length", "-")
         rows.append(dict(kind=f["kind"], contig=f["contig"], start=int(f["start"]), end=int(f["end"]),
                          strand=f["strand"], regions=parse_regions(f["regions"]),

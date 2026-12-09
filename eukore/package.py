@@ -329,12 +329,17 @@ def done_table(work, accession, name):
     return store.table(done_dir(work, accession), name)
 
 
+def copies_of(text):
+    """A done genome's copies.fna's text (None: none) -> {locus: copy}."""
+    lines = [line.strip() for line in (text or "").splitlines()]
+    return {lines[i][1:]: lines[i + 1] for i in range(0, len(lines) - 1, 2)}
+
+
 def done_copies(work, accession, swaps=None):
     """A genome's copies (WORK/done/<accession>/copies.fna) -> {locus: copy}; swaps: {locus: alt}, the loci whose
     copy is one of its alternates (collect's choice by lineage, since 2026-11-09)."""
     from .genomes import done_dir  # noqa: PLC0415
-    lines = [line.strip() for line in (store.text(done_dir(work, accession), "copies.fna") or "").splitlines()]
-    out = {lines[i][1:]: lines[i + 1] for i in range(0, len(lines) - 1, 2)}
+    out = copies_of(store.text(done_dir(work, accession), "copies.fna"))
     if swaps:
         alts = {(a["locus"], a["alt"]): a for a in done_alternates(work, accession)}
         out.update({locus: alts[(locus, k)]["copy"] for locus, k in swaps.items() if (locus, k) in alts})

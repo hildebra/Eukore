@@ -1224,7 +1224,8 @@ class ChainTest(unittest.TestCase):
                 fh.write(f"PDIR=/p\nWORK={tmp}/w\nOUT=/o\nGEN=/g\nVERSION=2026.11\nLOGS={tmp}/runs\nTASKS=3\n"
                          "SOURCES=${TEST_SOURCES:-}\n"
                          "SCR=${SLURM_LOCAL_SCRATCH:+$SLURM_LOCAL_SCRATCH/Eukore}\nBUILD_OPTS=(--groups fungi)\n"
-                         "FINAL_OPTS=(--keep_gb 1000)\nFETCH_OPTS=(--downloads 12)\nSBATCH_ALL=(--time=1:00:00)\n"
+                         "FINAL_OPTS=(--keep_gb 1000 ${TEST_PROTAL:+--protal /bin/protal})\n"
+                         "SKETCH_APART=${TEST_APART:-1}\nFETCH_OPTS=(--downloads 12)\nSBATCH_ALL=(--time=1:00:00)\n"
                          "SBATCH_PROCESS=(--mem=200G)\nSBATCH_FINAL=(--mem=800G)\n"
                          "BENCH=${TEST_BENCH:-}\nBENCH_AFTER_FINAL=${TEST_BENCH_AFTER:-1}\n"
                          "SBATCH_FETCH=(-p download)\n")
@@ -1314,6 +1315,21 @@ class ChainTest(unittest.TestCase):
             got, calls = run("_final", REVERSION="1", **job)
             self.assertEqual(calls, [common + "process,package --genomes /g --reversion --groups fungi -t 64 "
                                      "--local_tmp /ssd/Eukore --keep_gb 1000"], got.stderr)
+            # with --protal (since 2026-12-09): the sketch a job of its own, which the final job submits (`sketch`,
+            # SBATCH_FINAL's node unless SBATCH_SKETCH) and which runs --stage sketch; SKETCH_APART=0: in the final job
+            got, calls = run("_final", TEST_PROTAL="1", **job)
+            self.assertEqual(calls, [common + "process,package --genomes /g --groups fungi -t 64 --local_tmp "
+                                     f"/ssd/Eukore --protal_job bash {script} sketch --keep_gb 1000 --protal /bin/protal"],
+                             got.stderr)
+            got, calls = run("_final", TEST_PROTAL="1", TEST_APART="0", **job)
+            self.assertNotIn("--protal_job", calls[0])
+            got, calls = run("sketch")
+            self.assertEqual((got.returncode, len(calls), got.stdout.splitlines()[-1]), (0, 1, "101"), got.stderr)
+            for said in ("-J Eukore-sketch", "--mem=800G", f"{script} _sketch", f"-o {tmp}/runs/sketch.%j.otxt"):
+                self.assertIn(said, calls[0])
+            got, calls = run("_sketch", **job)
+            self.assertEqual(calls, [common + "sketch --genomes /g --groups fungi -t 64 --local_tmp /ssd/Eukore"],
+                             got.stderr)
             got, calls = run("_fetch", **dict(job, SLURM_LOCAL_SCRATCH=""))  # no local disk there: beside the genomes
             self.assertEqual(calls, [common + "fetch --genomes /g --groups fungi -t 64 --downloads 12"], got.stderr)
             # SOURCES (since 2026-11-11): each job's --sources, and the folder `build` looks for the fetch's files in

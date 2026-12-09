@@ -64,6 +64,12 @@ FINAL_OPTS=(--keep_gb 1000)
 # sketched). With --protal, done genomes in WORK and no package found, `build` and `final` stop and say so:
 # SKETCH_FROM=/path/to/old/OUT/Eukore_2026.11
 SKETCH_FROM=
+# The sketch and its contig screen (~300 core-hours for all eukaryotes, then protal's rounds over every genome) are
+# made by a job of their own (`bash tools/eukore.sh sketch`, SBATCH_SKETCH; since 2026-12-09), which the final job
+# submits once the BUSCO checks are done and waits for before the prune, so that both run beside the final job's
+# other steps; a job still pending by then is cancelled and the sketch made in the final job. 0: in the final job,
+# after its other steps, as before
+SKETCH_APART=1
 # `bash tools/eukore.sh amend` (since 2026-11-28) gives a finished package without it (format 7) protal's sketch, the
 # copies' prokaryote screen and the species pairs in place: a fetch job (SBATCH_FETCH: GTDB's sketches, the genomes
 # the prune deleted, FETCH_OPTS' --downloads), then the amendment (SBATCH_FINAL) with AMEND_OPTS, FINAL_OPTS' if empty
@@ -75,6 +81,7 @@ SBATCH_ALL=(--time=124:00:00)
 SBATCH_FETCH=(-p download --cpus-per-task=2 --mem=8G)
 SBATCH_PROCESS=(-p medium --cpus-per-task=64 --mem=200G --localscratch=ssd:500)
 SBATCH_FINAL=(-p largemem --cpus-per-task=92 --mem=839000 --localscratch=ssd:500)
+SBATCH_SKETCH=()                      # the sketch job's (empty: SBATCH_FINAL's; protal's rounds take its memory)
 SBATCH_QC=(-p medium --cpus-per-task=64 --mem=64G --time=24:00:00)   # a locus' search: ~10 GB at 30,000 copies
 # (a helper searches on its --cpus-per-task threads, whatever their number: 16 or 32 with 32G are enough where 64-core
 # jobs wait long or are refused; its --time must cover the final job's searches, QC_IDLE apart. Try a setting from

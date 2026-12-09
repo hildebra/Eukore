@@ -181,6 +181,12 @@ class SharedPassTest(unittest.TestCase):
             # the pass' files where the helpers read them: under the WORK, not --local_tmp
             with eukore_build.pass_files(opts, share) as files:
                 self.assertEqual(os.path.dirname(files), os.path.join(tmp, "qc"))
+            # the sketch job's (since 2026-12-09): the pass written for the final job's helpers, none started here
+            with mock.patch.object(eukore_build.subprocess, "run", side_effect=AssertionError("helpers started")):
+                end = eukore_build.pass_only(tmp, "prokaryote_contigs_pass")("eukore.x:run", (), [1])
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "qc", "prokaryote_contigs_pass", qc.PASS)))
+            end()
+            self.assertFalse(os.path.exists(os.path.join(tmp, "qc", "prokaryote_contigs_pass", qc.PASS)))
 
 
 if __name__ == "__main__":

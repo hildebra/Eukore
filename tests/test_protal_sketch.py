@@ -398,8 +398,78 @@ class ProtalSketchTest(unittest.TestCase):
             with open(os.path.join(w.work, ps.FOLDER, ps.POSITIONS)) as fh:
                 self.assertIn(f"bact1\t1\t5000\t{YEAST}\t{ps.CONTIG_LOCUS}\n", fh.read())
 
+    def test_the_sketch_job(self):
+        # since 2026-12-09 (--protal_job): the sketch made by a job of its own (--stage sketch of the final job's
+        # request), waited for by the final job's step, which then finds it kept; a job still pending then is
+        # cancelled and the sketch made in the final job, as is one gone without its end; a rerun's final job takes
+        # over a job under way on the same request, and cancels one of another
+        import shutil  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
+        import eukore_build  # noqa: PLC0415
+        with tempfile.TemporaryDirectory() as tmp:
+            w = World(tmp)
+            collected = dict(genomes=GENOMES, dropped=[POOR])
+            opts = types.SimpleNamespace(protal=w.protal, protal_job="submit sketch", protal_sketch_kmers=7,
+                                         protal_sketch_mb=100, protal_sketch_exponent=1, threads=2, genomes=w.folder,
+                                         work=w.work, sources=os.path.join(tmp, "sources"), report_minutes=10,
+                                         memory=None)
+            calls, state, real_run, real_which = [], {"squeue": "RUNNING\n"}, subprocess.run, shutil.which
+
+            def fake(cmd, **kw):
+                if cmd[0] not in ("submit", "squeue", "scancel"):
+                    return real_run(cmd, **kw)
+                calls.append(cmd[0])
+                return subprocess.CompletedProcess(cmd, 0, {"submit": "Submitted batch job\n4720\n",
+                                                            "squeue": state["squeue"]}.get(cmd[0], ""), "")
+
+            def which(name, *args, **kw):
+                return f"/x/{name}" if name in ("squeue", "scancel") else real_which(name, *args, **kw)
+            with contextlib.redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.object(eukore_build.subprocess, "run", side_effect=fake), \
+                    mock.patch.object(eukore_build.shutil, "which", side_effect=which), \
+                    mock.patch.object(eukore_build, "SKETCH_POLL", 0):
+                inputs = eukore_build.sketch_inputs(opts, w.protal, GENOMES, [POOR], None)
+                job = eukore_build.SketchJob.start(opts, inputs)
+                self.assertEqual((job.job, calls), ("4720", ["submit"]))
+                self.assertEqual(eukore_build.sketch_stage(opts), 0)  # the job
+                self.assertEqual(len(w.ran()), 1)
+                _writer, about, contig_rows = eukore_build.protal_step(opts, collected, [], None, job)
+                self.assertEqual((about["state"], len(w.ran()), contig_rows, calls), ("reused", 1, None, ["submit"]))
+                self.assertIn("protal sketch: job 4720 ended (made", out.getvalue())
+                # a rerun's final job, the job of this request under way: taken over, not submitted again
+                calls.clear()
+                again = eukore_build.SketchJob.start(opts, inputs)
+                self.assertEqual((again.job, again.token, calls), ("4720", job.token, ["squeue"]))
+                # another request (other entries) while the old job is still listed: it is cancelled, a new one
+                # submitted; still pending when the final job's step comes: cancelled, the sketch made here
+                calls.clear()
+                state["squeue"] = "PENDING\n"
+                opts.protal_sketch_kmers = 8
+                job = eukore_build.SketchJob.start(opts, eukore_build.sketch_inputs(opts, w.protal, GENOMES, [POOR],
+                                                                                    None))
+                self.assertEqual(calls, ["squeue", "scancel", "submit"])
+                _writer, about, _rows = eukore_build.protal_step(opts, collected, [], None, job)
+                self.assertEqual((calls[3:], about["state"], about["kmers"], len(w.ran())),
+                                 (["squeue", "scancel"], "made", 8, 2))
+                self.assertIn("job 4720 still pending: cancelled, the sketch made here", out.getvalue())
+                # gone from squeue without its end (killed): made here
+                state["squeue"], opts.protal_sketch_kmers = "", 9
+                job = eukore_build.SketchJob.start(opts, eukore_build.sketch_inputs(opts, w.protal, GENOMES, [POOR],
+                                                                                    None))
+                _writer, about, _rows = eukore_build.protal_step(opts, collected, [], None, job)
+                self.assertEqual((about["state"], about["kmers"], len(w.ran())), ("made", 9, 3))
+                self.assertIn("WARNING: protal sketch: job 4720 ended without its end", out.getvalue())
+                # a command that gives no job's id: none, made in the final job
+                opts.protal_job = "true"
+                self.assertIsNone(eukore_build.SketchJob.start(opts, inputs))
+                self.assertIn("WARNING: the sketch job was not submitted (no SLURM job's id", out.getvalue())
+
     def test_the_options(self):
         import eukore_build  # noqa: PLC0415
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            eukore_build.main(["--build_dir", tmp, "--out", tmp, "--stage", "sketch"])  # no request written
+        self.assertIn("--stage sketch: no request in", str(stop.exception))
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()) as err, \
                 self.assertRaises(SystemExit):
             eukore_build.main(["--build_dir", tmp, "--out", tmp, "--protal_sketch_kmers", "0"])

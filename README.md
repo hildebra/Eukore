@@ -36,7 +36,7 @@ Eukore is two things:
 
 It is made for tools that detect and profile eukaryotes in metagenomes (protal reads it as its only source of
 eukaryote marker genes, rRNA and names), and for anyone needing clean eukaryote marker genes: phylogenetics, primer
-design, barcoding, contamination screens. Eukore's version is 0.2.9 (package format 9); it was named EUKDB until
+design, barcoding, contamination screens. Eukore's version is 0.2.10 (package format 9); it was named EUKDB until
 2026-11-06.
 
 <p align="center">
@@ -451,6 +451,12 @@ package's typical use; `--read_low` keeps them), so its next numbers will differ
   the package's species not merged); and the prokaryote screen against GTDB r232's representatives beside r226's
   (r232's hashes read from YACHT's index on Zenodo, sourmash publishing none), with a check of whole contigs of the sketched genomes (`metadata/prokaryote_contigs.tsv`, those contigs left out
   of protal's sketch).
+- **0.2.10** (2026-12-09, package format 9 unchanged, not run on a full build yet): a shorter final job, the
+  package the same. protal's sketch and its contig screen are a job of their own (`--protal_job`,
+  `tools/eukore.sh sketch`), started once the copies' checks are done and waited for before the prune, rather than
+  made after every other step; the prune runs beside the reference labels, the intraspecific panel is read beside
+  the rRNA and organelle steps, the prokaryote screen's index is made beside the metadata and the merge, and the
+  reads of done genomes and organelle files those steps made one after another are made 16 at once.
 - **Changes by format**: [docs/FORMAT.md](docs/FORMAT.md#changes). Format 6 (2026-11-09) brought the four confidence
   tiers, checked coding sequences, a Duplicated locus' copy chosen by lineage, the owner of a shared sequence, the
   18S checked to be a nucleus'.

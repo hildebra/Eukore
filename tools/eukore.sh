@@ -11,6 +11,8 @@
 #   bash tools/eukore.sh amend        # a finished package given format 8's files in place (since 2026-11-28): the pruned
 #                                     # genomes fetched again, then protal's sketch, the prokaryote screen, the species pairs
 #   bash tools/eukore.sh qc [N]      # N helpers of the package stage's vsearch checks (the final job submits them)
+#   bash tools/eukore.sh sketch      # protal's sketch of the final job's request, a job of its own (the final job
+#                                     # submits it with FINAL_OPTS' --protal; since 2026-12-09)
 #   bash tools/eukore.sh bench_downloads  # benchmarks/' downloads into BENCH (a download node; AFTER=<final job>)
 #   bash tools/eukore.sh benchmark   # benchmarks/ on the finished package: the comparisons, the read benchmark and
 #   AFTER=<bench_downloads job> bash tools/eukore.sh benchmark   # the figures (a compute node), after the downloads
@@ -40,7 +42,7 @@
 set -Eeuo pipefail
 trap 'rc=$?; echo "line $LINENO: \"$BASH_COMMAND\" exited $rc" >&2' ERR
 
-STEP=${1:?give fetch, build, final, amend, qc, bench_downloads, benchmark or bundle}
+STEP=${1:?give fetch, build, final, amend, qc, sketch, bench_downloads, benchmark or bundle}
 # sbatch runs a copy of this script from its spool folder: a job gets the script's own path from the submitting call
 if [[ -n ${SLURM_JOB_ID:-} && -n ${EUKORE_SH:-} ]]; then SELF=$EUKORE_SH; else SELF=$(readlink -f "$0"); fi
 CONF=${EUKORE_CONF:-$(dirname "$(dirname "$SELF")")/local/eukore.conf}
@@ -48,8 +50,9 @@ if [[ ! -f $CONF ]]; then
     echo "no settings at $CONF: copy tools/eukore.conf.example there, or name the file with EUKORE_CONF" >&2
     exit 1
 fi
-TASKS=8; QC_TASKS=0; QC_IDLE=1800; MAMBA_ENV=eukore; GEN=; SOURCES=; SCR=; LOGS=; SKETCH_FROM=
+TASKS=8; QC_TASKS=0; QC_IDLE=1800; MAMBA_ENV=eukore; GEN=; SOURCES=; SCR=; LOGS=; SKETCH_FROM=; SKETCH_APART=1
 BUILD_OPTS=(); FETCH_OPTS=(); FINAL_OPTS=(); AMEND_OPTS=(); SBATCH_ALL=(); SBATCH_FETCH=(); SBATCH_PROCESS=(); SBATCH_FINAL=(); SBATCH_QC=()
+SBATCH_SKETCH=()
 BENCH=; BENCH_RESULTS=; BENCH_DOWNLOADS_OPTS=(); BENCH_OPTS=(); FIGURE_OPTS=(); SBATCH_BENCH_DOWNLOADS=()
 SBATCH_BENCH=(); BENCH_AFTER_FINAL=1; BENCH_JOBS=
 source "$CONF"
@@ -59,6 +62,8 @@ BENCH_RESULTS=${BENCH_RESULTS:-$OUT/Eukore_${VERSION}_benchmarks}
 # each benchmarks' job on its own partition: the downloads where the fetch runs, the benchmarks where the processes do
 (( ${#SBATCH_BENCH_DOWNLOADS[@]} )) || SBATCH_BENCH_DOWNLOADS=(${SBATCH_FETCH[@]+"${SBATCH_FETCH[@]}"})
 (( ${#SBATCH_BENCH[@]} )) || SBATCH_BENCH=(${SBATCH_PROCESS[@]+"${SBATCH_PROCESS[@]}"})
+# protal's sketch job (since 2026-12-09) on the final job's kind of node: the sketch takes its memory
+(( ${#SBATCH_SKETCH[@]} )) || SBATCH_SKETCH=(${SBATCH_FINAL[@]+"${SBATCH_FINAL[@]}"})
 
 submit() {  # submit NAME [sbatch's options] -- STEP: the job's ID; fails when sbatch refuses the job
     local name=$1 opts=() call jid
@@ -341,6 +346,9 @@ _final)
     # (the organelle genes of the assemblies, the gene models' comparison), which submit them first
     helpers=()
     if (( ${QC_TASKS:-0} > 0 )); then helpers=(--qc_helpers "bash $(printf %q "$SELF") qc" --qc_tasks "$QC_TASKS"); fi
+    # with --protal, protal's sketch and its contig screen made by a job of their own (`sketch`, SBATCH_SKETCH), which
+    # the package stage submits once the BUSCO checks are done (since 2026-12-09; SKETCH_APART=0: in this job, last)
+    if wants_sketch && [[ ${SKETCH_APART:-1} != 0 ]]; then helpers+=(--protal_job "bash $(printf %q "$SELF") sketch"); fi
     # this job's own logs, in the evaluation bundle the package stage writes (OUT/Eukore_<version>_evaluation.tar.gz)
     [[ -z $LOGS ]] || export EUKORE_LOGS="$LOGS/final.$SLURM_JOB_ID.otxt:$LOGS/final.$SLURM_JOB_ID.etxt"
     run_stage process,package --local_tmp "$SCR" ${helpers[@]+"${helpers[@]}"} \
@@ -368,6 +376,16 @@ _qc)
     # waits QC_IDLE seconds for the final job's next search once none is left (since 2026-11-15: one helper array
     # serves the final job's every search), till the final job ends (WORK/qc/helpers.stop)
     python3 -m eukore.qc helper "$WORK/qc" -t "${SLURM_CPUS_PER_TASK:-2}" --idle "${QC_IDLE:-1800}"
+    ;;
+sketch)  # protal's sketch and its contig screen of the final job's request (since 2026-12-09): one job, which the
+    # final job's package stage submits itself (--protal_job) and waits for before the prune
+    [[ -z $LOGS ]] || mkdir -p "$LOGS"
+    jid=$(submit Eukore-sketch ${SBATCH_SKETCH[@]+"${SBATCH_SKETCH[@]}"} -- _sketch)
+    echo "sketch: job $jid, protal's sketch of $WORK/protal_sketch/job/request.json" >&2
+    echo "$jid"  # the last line: the package stage waits for this job
+    ;;
+_sketch)  # its temporary files on the node's local disk where it has one
+    run_stage sketch ${SCR:+--local_tmp "$SCR"}
     ;;
 amend)  # a finished package given format 8's files in place (since 2026-11-28; eukore/amend.py): protal's genome
     # sketch (AMEND_OPTS' --protal, default FINAL_OPTS'), the copies' prokaryote screen, the species pairs. Two jobs:
@@ -506,7 +524,7 @@ _bundle)
     bench_bundle
     ;;
 *)
-    echo "unknown step: $STEP (fetch, build, final, amend, qc, bench_downloads, benchmark or bundle)" >&2
+    echo "unknown step: $STEP (fetch, build, final, amend, qc, sketch, bench_downloads, benchmark or bundle)" >&2
     exit 1
     ;;
 esac

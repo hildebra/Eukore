@@ -585,32 +585,42 @@ def amend_stage(opts):
     return 0
 
 
-def protal_step(opts, collected, stages, screen_state=None):
-    """protal's genome sketch of the package's species (eukore/protal_sketch.py; since 2026-11-19), with --protal,
-    before the prune deletes the genomes -> (a package writer putting it in as metadata/protal_sketch.bin, or None;
-    the manifest's inputs.protal_sketch, or None where the package holds none; the contig screen's rows, or None).
-    Since 2026-12-09 (format 9) the sketch's genomes' contigs are screened against the prokaryote screen's index
-    (screen_state: GTDB r226's and r232's representatives; prokaryote_screen.screen_all_contigs) first, the flagged
-    contigs left out of the sketch whole and listed in metadata/prokaryote_contigs.tsv. A failure is said, never the
-    build's end."""
+def protal_binary(opts):
+    """--protal's program, or None where none is to be made (said)."""
     if not getattr(opts, "protal", None):
         say(f"protal sketch: none made (no --protal): the package holds no {protal_sketch.IN_PACKAGE}")
-        return None, None, None
+        return None
     binary = shutil.which(opts.protal)
     if not binary:
         say(f"WARNING: --protal {opts.protal}: no such program: no protal sketch in the package")
-        return None, None, None
+    return binary
+
+
+def sketch_inputs(opts, binary, genomes_, dropped, screen_state):
+    """What protal's sketch is made of (sketch_made), as JSON holds it: the binary, the entries' options, the table's
+    rows and the representatives without a genome file (protal_sketch.table_rows of package.collect's genomes, the
+    panel's set, and its dropped), whether the contigs are screened (screen_state: the prokaryote screen's index)."""
     genome_file = functools.partial(genomes.genome_file, os.path.abspath(opts.genomes))
+    rows, missing = protal_sketch.table_rows(genomes_, genome_file, dropped)
+    return dict(binary=binary, kmers=opts.protal_sketch_kmers, mb=opts.protal_sketch_mb,
+                exponent=opts.protal_sketch_exponent, rows=[list(r) for r in rows], missing=missing,
+                screen=bool(screen_state))
+
+
+def sketch_made(opts, inputs, stages, share=None):
+    """protal's sketch of inputs (sketch_inputs') in WORK/protal_sketch/, the contigs of its genomes screened first
+    where inputs say so (each genome's screen kept in WORK/prokaryote_contigs; share: shared_pass' or
+    pass_only's, the genomes shared with the helper nodes) -> (the sketch's path or None, the manifest's
+    inputs.protal_sketch or None, the contig screen's rows or None). The final job's step and the sketch job's
+    (--stage sketch): what one made the other finds kept. A failure is said, never raised."""
+    rows = [tuple(r) for r in inputs["rows"]]
     contig_rows = contigs = None
-    if screen_state:
+    if inputs["screen"]:
         with timed(stages, "prokaryote contig screen", opts):
             try:
-                rows, _missing = protal_sketch.table_rows(collected["genomes"], genome_file,
-                                                          collected.get("dropped", ()))
                 # shared with the helper nodes (--qc_helpers; since 2026-12-09), each genome under its claim
                 contig_rows = prokaryote_screen.screen_all_contigs(
-                    opts.work, [(a, p) for _k, a, p in rows], opts.sources, opts.threads, say,
-                    share=shared_pass(opts, "prokaryote_contigs_pass"))
+                    opts.work, [(a, p) for _k, a, p in rows], opts.sources, opts.threads, say, share=share)
                 contigs = prokaryote_screen.flagged_contigs(contig_rows) if contig_rows is not None else None
             except Exception as e:  # noqa: BLE001  the sketch is made without it
                 say(f"WARNING: prokaryote contig screen failed ({type(e).__name__}: {e}): protal's sketch made with "
@@ -622,13 +632,201 @@ def protal_step(opts, collected, stages, screen_state=None):
     with timed(stages, "protal genome sketch", opts):
         try:
             path, about = protal_sketch.build(
-                binary, collected["genomes"], genome_file, opts.work, opts.protal_sketch_kmers, opts.protal_sketch_mb,
-                opts.threads, collected.get("dropped", ()), say, opts.protal_sketch_exponent,
-                memory=getattr(opts, "memory", None), contigs=contigs)
+                inputs["binary"], None, None, opts.work, inputs["kmers"], inputs["mb"], opts.threads, (), say,
+                inputs["exponent"], memory=getattr(opts, "memory", None), contigs=contigs,
+                table=(rows, inputs["missing"]))
         except Exception as e:  # noqa: BLE001  the package is written without it
             say(f"WARNING: protal sketch failed ({type(e).__name__}: {e}): no protal sketch in the package")
             return None, None, contig_rows
+    return path, about, contig_rows
+
+
+def protal_step(opts, collected, stages, screen_state=None, job=None):
+    """protal's genome sketch of the package's species (eukore/protal_sketch.py; since 2026-11-19), with --protal,
+    before the prune deletes the genomes -> (a package writer putting it in as metadata/protal_sketch.bin, or None;
+    the manifest's inputs.protal_sketch, or None where the package holds none; the contig screen's rows, or None).
+    Since 2026-12-09 (format 9) the sketch's genomes' contigs are screened against the prokaryote screen's index
+    (screen_state: GTDB r226's and r232's representatives; prokaryote_screen.screen_all_contigs) first, the flagged
+    contigs left out of the sketch whole and listed in metadata/prokaryote_contigs.tsv. job (since 2026-12-09:
+    SketchJob, --protal_job): the job of its own that made both meanwhile, waited for here, its results then found
+    kept (made here where it failed). A failure is said, never the build's end."""
+    binary = protal_binary(opts)
+    if not binary:
+        return None, None, None
+    try:
+        inputs = sketch_inputs(opts, binary, collected["genomes"], collected.get("dropped", ()), screen_state)
+    except Exception as e:  # noqa: BLE001  the package is written without it
+        say(f"WARNING: protal sketch failed ({type(e).__name__}: {e}): no protal sketch in the package")
+        return None, None, None
+    if job is not None:
+        try:
+            job.wait()
+        except Exception as e:  # noqa: BLE001  cancelled, what it left undone made here
+            with contextlib.suppress(OSError):
+                subprocess.run(["scancel", job.job], capture_output=True, check=False)
+            say(f"WARNING: protal sketch: job {job.job} not waited for ({type(e).__name__}: {e}): cancelled, made "
+                "here")
+        if job.inputs != inputs:  # the panel's genomes or the options otherwise than the job had them
+            say("WARNING: protal sketch: the package's sketch genomes are not those the sketch job took: what differs "
+                "is made here")
+    path, about, contig_rows = sketch_made(opts, inputs, stages, share=shared_pass(opts, "prokaryote_contigs_pass"))
     return (functools.partial(protal_sketch.into_package, path) if path else None), about, contig_rows
+
+
+SKETCH_JOB_FOLDER = "job"          # WORK/protal_sketch/job/: the final job's request to the sketch job, the job's id
+SKETCH_REQUEST, SKETCH_END, SKETCH_ID = "request.json", "end.json", "job.json"  # and its end (SketchJob)
+SKETCH_POLL = 60                   # seconds between the final job's looks at the sketch job
+SKETCH_LIVE = ("RUNNING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STAGE_OUT", "RESIZING", "UNKNOWN")  # under
+# way (squeue's states; UNKNOWN: squeue failed, asked again); PENDING: not started; any other: ended
+
+
+class SketchJob:
+    """protal's sketch and its contig screen made by a SLURM job of its own (--protal_job; since 2026-12-09), started
+    once the BUSCO checks and the panel's assemblies are read, so that both run beside the final job's rRNA,
+    organelle and species steps rather than after them: the 2026-11-17 final job's 9.5 hours, then for all
+    eukaryotes ~300 core-hours of contig screen and the sketch's ~10 hours (DB0.5: two rounds over 6.2 TB of
+    genomes). The request (sketch_inputs, a token) in WORK/protal_sketch/job/request.json; the job (`eukore.sh
+    sketch`: --stage sketch) writes end.json with the token at its end; the final job's protal_step waits for it
+    there, then finds the job's contig screen and sketch kept. A job not started by then (pending) is cancelled and
+    the sketch made here, as is one gone without its end. A rerun's final job takes over a job still under way on the
+    same request; on another request it is cancelled and submitted anew."""
+
+    def __init__(self, opts, inputs, job, token):
+        self.opts, self.inputs, self.job, self.token = opts, inputs, job, token
+        self.folder = sketch_job_folder(opts.work)
+
+    @classmethod
+    def start(cls, opts, inputs):
+        """The job submitted by --protal_job's command (its stdout's last line the job's id) -> a SketchJob, or None
+        where it was not (said: the sketch made in the final job)."""
+        folder = sketch_job_folder(opts.work)
+        os.makedirs(folder, exist_ok=True)
+        old = str((json_of(os.path.join(folder, SKETCH_ID)) or {}).get("job") or "")
+        request = os.path.join(folder, SKETCH_REQUEST)
+        if old and slurm_state(old) in (*SKETCH_LIVE, "PENDING"):
+            asked = json_of(request) or {}
+            if asked.get("inputs") == inputs:  # a rerun's: the job still under way on this request taken over
+                say(f"protal sketch: job {old} (an earlier final job's) still makes it, of these genomes: waited for")
+                return cls(opts, inputs, old, asked.get("token"))
+            subprocess.run(["scancel", old], capture_output=True, check=False)
+            say(f"protal sketch: job {old} cancelled (an earlier final job's, of other genomes)")
+        token = f"{socket.gethostname()}:{os.getpid()}:{time.time():.0f}"
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(folder, SKETCH_END))
+        json_into(request, dict(token=token, inputs=inputs, helpers=bool(getattr(opts, "qc_helpers", None))))
+        env = {k: v for k, v in os.environ.items() if k != "TMPDIR"}  # the job's node takes its own (HelperPool)
+        try:
+            run = subprocess.run(shlex.split(opts.protal_job), capture_output=True, text=True, timeout=300,
+                                 check=False, env=env)
+            why = f"exit {run.returncode}: {submit_error(run.stderr)}" if run.returncode else None
+        except (OSError, subprocess.SubprocessError) as e:
+            run, why = None, f"{type(e).__name__}: {e}"
+        job = "" if why else (run.stdout.strip().splitlines() or [""])[-1].strip()
+        if not why and not (job.isdigit() and shutil.which("squeue")):
+            why = f"no SLURM job's id (its last line: {job!r}) or no squeue"
+        if why:
+            say(f"WARNING: the sketch job was not submitted ({why}): protal's sketch made in this job, after its other "
+                "steps")
+            return None
+        json_into(os.path.join(folder, SKETCH_ID), dict(job=job))
+        say(f"protal sketch: job {job} screens the contigs of {len(inputs['rows']):,} genomes and makes the sketch "
+            f"meanwhile ({opts.protal_job}; its request {request})")
+        return cls(opts, inputs, job, token)
+
+    def ended(self):
+        """The job's end.json, where it is this request's."""
+        got = json_of(os.path.join(self.folder, SKETCH_END)) or {}
+        return got if got.get("token") == self.token else None
+
+    def wait(self):
+        """Until the job has ended: its end.json, else gone from squeue, else cancelled while still pending (the
+        sketch then made by this job)."""
+        started, said = time.time(), time.time()
+        while True:
+            end = self.ended()
+            if end:
+                say(f"protal sketch: job {self.job} ended ({end.get('state')}; waited "
+                    f"{util.duration(time.time() - started)})")
+                return end
+            state = slurm_state(self.job)
+            if state not in (*SKETCH_LIVE, "PENDING") and not self.ended():
+                say(f"WARNING: protal sketch: job {self.job} ended without its end ({state or 'gone'}; its log: "
+                    f"sketch.{self.job}.*): what it left undone is made here")
+                return None
+            if state == "PENDING":
+                subprocess.run(["scancel", self.job], capture_output=True, check=False)
+                say(f"protal sketch: job {self.job} still pending: cancelled, the sketch made here")
+                return None
+            if time.time() - said >= 60 * self.opts.report_minutes:
+                said = time.time()
+                say(f"protal sketch: waiting for job {self.job} ({state}; {util.duration(time.time() - started)} so "
+                    "far)")
+            time.sleep(SKETCH_POLL)
+
+
+def sketch_job_folder(work):
+    return os.path.join(work, protal_sketch.FOLDER, SKETCH_JOB_FOLDER)
+
+
+def json_of(path):
+    """A JSON file's value, or None where it is not there or not whole."""
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def json_into(path, value):
+    """value written as path's JSON, whole (its partial name, then renamed)."""
+    with open(util.part_of(path), "w", newline="\n") as fh:
+        json.dump(value, fh, indent=1)
+    os.replace(util.part_of(path), path)
+
+
+def slurm_state(job):
+    """A SLURM job's state as squeue says it (PENDING, RUNNING, COMPLETED, ...), None where squeue no longer lists it,
+    UNKNOWN where squeue failed otherwise (the controller busy: asked again)."""
+    if not (job and job.isdigit() and shutil.which("squeue")):
+        return None
+    try:
+        run = subprocess.run(["squeue", "-h", "-j", job, "-o", "%T"], capture_output=True, text=True, check=False,
+                             timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return "UNKNOWN"
+    if run.returncode and "invalid job id" not in (run.stderr or "").lower():
+        return "UNKNOWN"
+    states = [s.strip() for s in run.stdout.splitlines() if s.strip()] if run.returncode == 0 else []
+    return states[0] if states else None
+
+
+def sketch_stage(opts):
+    """--stage sketch (since 2026-12-09; tools/eukore.sh sketch, which the final job's --protal_job submits): protal's
+    sketch and its contig screen of the final job's request (WORK/protal_sketch/job/request.json), its end written
+    as end.json with the request's token, however it ends."""
+    folder = sketch_job_folder(opts.work)
+    asked = json_of(os.path.join(folder, SKETCH_REQUEST))
+    if not asked or "inputs" not in asked:
+        sys.exit(f"--stage sketch: no request in {folder} (the final job writes it with --protal_job)")
+    end = dict(token=asked.get("token"), state="failed", host=socket.gethostname(),
+               job=os.environ.get("SLURM_JOB_ID"))
+    try:
+        with util.single_run(opts.work, "sketch"):
+            stages = []
+            # the genomes shared with the final job's helper array where it has one (they take a pass' tasks when no
+            # search waits), none started here
+            share = pass_only(opts.work, "prokaryote_contigs_pass") if asked.get("helpers") else None
+            path, about, contig_rows = sketch_made(opts, asked["inputs"], stages, share=share)
+            end.update(state="made" if path else "none", about=about, sketch=path,
+                       contig_rows=None if contig_rows is None else len(contig_rows),
+                       steps={name: round(seconds) for name, seconds in stages})
+    except util.RunHeld as e:
+        end.update(why=str(e))
+        say(f"--stage sketch: {e}")
+    finally:
+        json_into(os.path.join(folder, SKETCH_END), end)
+    say(f"protal sketch: {end['state']} ({os.path.join(folder, SKETCH_END)})")
+    return 0 if end["state"] != "failed" else 1
 
 
 def species_merge_step(opts, job_map, ncbi, stages):
@@ -1160,6 +1358,17 @@ def shared_pass(opts, kind):
             if stop:
                 stop()
         return end
+    return share
+
+
+def pass_only(work, kind):
+    """shared_pass' share for a job whose helpers another job started (the sketch job's, since 2026-12-09: the final
+    job's helper array takes a pass' tasks when no search waits): the pass written, no helpers started here."""
+    folder = os.path.join(work, "qc", kind)
+
+    def share(run, args, items):
+        qc_mod.write_pass(folder, run, args, items)
+        return functools.partial(qc_mod.end_pass, folder)
     return share
 
 
@@ -1856,10 +2065,27 @@ def intraspecific_pass(opts, src_dir, ncbi, extras):
     # deleted here, whatever the room, and fetched again by each rerun)
 
 
-def intraspecific_writer(opts, ncbi, extras, collected, records, organelle, vsearch):
-    """The barcode gap (intraspecific.py) -> a package writer of intraspecific/, the extras' genomes.tsv rows set."""
-    rows, markers, whole, rrna_out, org_out = intraspecific_mod.collect(opts.work, extras,
-                                                                        os.path.join(opts.work, "organelle"))
+def panel_read(opts, extras):
+    """The intraspecific panel's further assemblies' results (intraspecific.collect, their reads at once)."""
+    return intraspecific_mod.collect(opts.work, extras, os.path.join(opts.work, "organelle"))
+
+
+def panel_genomes(genomes_, extras, whole):
+    """genomes_ (package.collect's {accession: row}) given the panel's further assemblies with copies (whole) as
+    genomes.tsv lists them: source intraspecific, representative f (a row there updated in place) -> genomes_."""
+    for acc, job in extras.items():
+        if acc in whole:
+            genomes_.setdefault(acc, dict(accession=acc, species_taxid=job["species_taxid"], taxid=job["taxid"],
+                                          organism=job.get("organism", "")))
+            genomes_[acc].update(source="intraspecific", representative="f", loci=len(whole[acc]),
+                                 fetched=job.get("fetch", acc), gencode=job.get("gencode", 1))
+    return genomes_
+
+
+def intraspecific_writer(opts, ncbi, extras, collected, records, organelle, vsearch, read=None):
+    """The barcode gap (intraspecific.py) -> a package writer of intraspecific/, the extras' genomes.tsv rows set.
+    read: panel_read's of the extras, made before (since 2026-12-09: beside the rRNA and organelle steps)."""
+    rows, markers, whole, rrna_out, org_out = read if read is not None else panel_read(opts, extras)
     reps = {a: int(g["species_taxid"]) for a, g in collected["genomes"].items() if g["representative"] == "t"}
     panel = {sp: a for a, sp in reps.items() if any(int(j["species_taxid"]) == sp for j in extras.values())}
     rep_markers = collections.defaultdict(dict)
@@ -1893,12 +2119,7 @@ def intraspecific_writer(opts, ncbi, extras, collected, records, organelle, vsea
     species_of = dict(reps, **{a: int(j["species_taxid"]) for a, j in extras.items()})
     gap = intraspecific_mod.barcode_gap(panel, rep_markers, markers, species_of, inter, others, ncbi, vsearch,
                                         opts.threads, {sp: groups_mod.group_of(ncbi, sp) for sp in panel})
-    for acc, job in extras.items():
-        if acc in whole:
-            collected["genomes"].setdefault(acc, dict(accession=acc, species_taxid=job["species_taxid"],
-                                                      taxid=job["taxid"], organism=job.get("organism", "")))
-            collected["genomes"][acc].update(source="intraspecific", representative="f", loci=len(whole[acc]),
-                                             fetched=job.get("fetch", acc), gencode=job.get("gencode", 1))
+    panel_genomes(collected["genomes"], extras, whole)
     say(f"intraspecific: {len(whole)} further assemblies of {len(panel)} species, {len(gap)} barcode gaps")
     return functools.partial(intraspecific_mod.write, rows=rows, whole=whole, rrna_out=rrna_out, org_out=org_out,
                              gap_rows=gap)
@@ -2202,10 +2423,13 @@ def banner(opts, argv, whence):
         "package": "the checks across species" + (", FCS-GX's screen" if opts.fcs_gx_db else "")
                    + ("" if opts.no_prokaryote_screen else ", the copies' prokaryote screen")
                    + ("" if opts.no_species_pairs else ", the species pairs")
-                   + (", protal's genome sketch (--protal)" if opts.protal else "")
+                   + (", protal's genome sketch (--protal" + (", a job of its own: --protal_job)"
+                                                                 if opts.protal_job else ")") if opts.protal else "")
                    + ("" if opts.no_benchmarks else ", the benchmarks") + f", then OUT/{package_dir}/"
                    + ("" if opts.no_release else " and OUT/release/ (the website's data, the release's bundles)"),
         "release": f"OUT/release/ of OUT/{package_dir}/: the website's data and the release's bundles, BGZF",
+        "sketch": "protal's genome sketch and its contig screen of the package stage's request "
+                  "(WORK/protal_sketch/job/; --protal_job)",
         "amend": (f"only the genomes of OUT/{package_dir}/'s protal sketch the prune deleted fetched again "
                   "(--amend_fetch)" if opts.amend_fetch else
                   f"OUT/{package_dir}/ given "
@@ -2292,7 +2516,7 @@ def stages_of(text):
     names = tuple(s.strip() for s in text.split(","))
     if names == ("all",):
         return STAGES
-    if names in (("release",), ("amend",)):
+    if names in (("release",), ("amend",), ("sketch",)):
         return names
     if names[0] in STAGES:
         first = STAGES.index(names[0])
@@ -2345,7 +2569,9 @@ def _main(argv, held):
                         "2026-11-28): a finished OUT/Eukore_<version>/ given what a package of format 8 holds, in "
                         "place: protal's genome sketch (--protal; the genomes the prune deleted fetched first by "
                         "--stage amend --amend_fetch), the copies' prokaryote screen and the species pairs "
-                        "(eukore/amend.py), then OUT/release/ again unless --no_release")
+                        "(eukore/amend.py), then OUT/release/ again unless --no_release; sketch (since 2026-12-09): "
+                        "protal's sketch and its contig screen of the request a package stage's --protal_job wrote "
+                        "in WORK/protal_sketch/job/ (tools/eukore.sh sketch's job)")
     p.add_argument("--genomes_only", action="store_true",
                    help="with --stage process: run the genomes, then the passes that take one genome at a time under "
                         "its claim (since 2026-11-10: the backfill with its clade hold-outs, the assembly metadata, "
@@ -2440,6 +2666,14 @@ def _main(argv, held):
                    help="the power of the genome's size over --protal_sketch_mb that scales its entries (protal sketch "
                         "--kmers_exponent; since 2026-11-20; default %(default)s: a genome 10,000 times the size has 10 "
                         "times the entries; 1: in proportion)")
+    p.add_argument("--protal_job", metavar="CMD",
+                   help="with --protal: protal's sketch and its contig screen made by a job of its own, which CMD "
+                        "submits (its stdout's last line the SLURM job's id; tools/eukore.sh's `bash eukore.sh "
+                        "sketch`, which runs --stage sketch), once the BUSCO checks and the intraspecific panel are "
+                        "read, beside the package stage's rRNA, organelle and species steps; the package stage waits "
+                        "for it before the prune, a job still pending then cancelled and the sketch made in the "
+                        "package stage, as before (since 2026-12-09). Default: made in the package stage, after its "
+                        "other steps")
     p.add_argument("--refresh", action="store_true",
                    help="fetch again what chooses the genomes and their gene models (NCBI's assembly tables, its "
                         "FCS-GX and ANI reports, Ensembl's, VEuPathDB's and TOGA2's indexes): a species' newer or "
@@ -2558,7 +2792,7 @@ def _main(argv, held):
         p.error(why)
     opts.stages = stages_of(opts.stage)
     if opts.stages is None:
-        p.error(f"--stage {opts.stage}: all, release, amend, one of {', '.join(STAGES)}, or stages that follow one another "
+        p.error(f"--stage {opts.stage}: all, release, amend, sketch, one of {', '.join(STAGES)}, or stages that follow one another "
                 "(fetch,process or process,package)")
     if opts.genomes_only and opts.stages != ("process",):  # `all` would package without the passes
         p.error("--genomes_only: with --stage process alone")
@@ -2601,6 +2835,8 @@ def _main(argv, held):
         return 0
     if opts.stages == ("amend",):  # a finished package given format 8's files in place (since 2026-11-28)
         return amend_stage(opts)
+    if opts.stages == ("sketch",):  # protal's sketch, the final job's request, in a job of its own (since 2026-12-09)
+        return sketch_stage(opts)
     if opts.amend_fetch:
         p.error("--amend_fetch: with --stage amend")
     os.makedirs(opts.work, exist_ok=True)
@@ -2932,13 +3168,17 @@ def _main(argv, held):
         # folders of their own (qc.searched_loci removes other searches' files from its folder). A step that fails
         # fails the stage once the others have ended, their searches kept for the next run.
         pool = helper_pool(opts)  # the helpers stopped however the build ends (helper_pool's atexit)
-        steps =concurrent.futures.ThreadPoolExecutor(4, thread_name_prefix="package")
+        steps = concurrent.futures.ThreadPoolExecutor(6, thread_name_prefix="package")
         screen_step = None
         if opts.midori2 and not opts.no_reference_screen:  # since 2026-11-10: MIDORI2's misnamed, chimeric records
             def screen_references():
                 with timed(stages, "reference screen", opts):
                     return reference_screen_apart(opts, src_dir, ncbi)  # its own process (since 2026-11-16)
             screen_step = steps.submit(screen_references)
+        # the copies' prokaryote screen (since 2026-11-28): GTDB's sketches indexed once in SOURCES, each copy's window
+        # screened as its genome is read (package.collect's genome_part); the index made beside the metadata and the
+        # merge below, which read none of it (since 2026-12-09; after them until then)
+        indexing = steps.submit(screen_of, opts, src_dir, stages)
         # each done genome still on disk that lacks its metadata described (its sourmash sketch too), before the prune
         # and (since 2026-11-20; after the steps below until then) before the same-species merge reads the sketches
         with timed(stages, "assembly metadata", opts):
@@ -2946,9 +3186,7 @@ def _main(argv, held):
         # the isolate-named species whose genome is a named species' (since 2026-11-20): filed under that species from
         # the copies' checks on, their rRNA and organelle records with them (merges.relabel)
         merges = species_merge_step(opts, job_map, ncbi, stages)
-        # the copies' prokaryote screen (since 2026-11-28): GTDB's sketches indexed once in SOURCES, each copy's window
-        # screened as its genome is read (package.collect's genome_part)
-        screen_state = screen_of(opts, src_dir, stages)
+        screen_state = indexing.result()
         with timed(stages, "BUSCO copies and their checks", opts):
             # the marker copies checked again by the set's profiles, decoys too (since 2026-11-09: markers.recheck)
             collected = package.collect(ncbi, job_map, assemblies, opts.work, vsearch, opts.threads,
@@ -3129,18 +3367,41 @@ def _main(argv, held):
                                primers_mod.run(organelle, "organelle", threads=opts.threads)))
             return organelle, screened, tables
 
-        running_steps = [steps.submit(step) for step in (genetics_step, rrna_step, organelle_step)]
+        # a merged species' panel assemblies the named species' (since 2026-11-20)
+        panel_jobs = dropped.jobs(merges.jobs(extras)) if extras else {}
+
+        def panel_step():
+            # the panel's assemblies read beside the steps above (since 2026-12-09: after them), then protal's sketch
+            # job started (--protal_job; since 2026-12-09), its genomes the package's with the panel's (panel_genomes
+            # on a copy: the steps above read collected's genomes meanwhile)
+            read = None
+            if panel_jobs:
+                with timed(stages, "intraspecific panel read", opts):
+                    read = panel_read(opts, panel_jobs)
+            binary = shutil.which(opts.protal) if getattr(opts, "protal_job", None) and opts.protal else None
+            if not binary:
+                return read, None
+            whole = read[2] if read else {}
+            view = {a: dict(g) if a in whole else g for a, g in collected["genomes"].items()}
+            try:
+                return read, SketchJob.start(opts, sketch_inputs(opts, binary, panel_genomes(view, panel_jobs, whole),
+                                                                 collected.get("dropped", ()), screen_state))
+            except Exception as e:  # noqa: BLE001  the sketch made in this job, as without --protal_job
+                say(f"WARNING: the sketch job was not submitted ({type(e).__name__}: {e}): protal's sketch made in "
+                    "this job, after its other steps")
+                return read, None
+
+        running_steps = [steps.submit(step) for step in (genetics_step, rrna_step, organelle_step, panel_step)]
         concurrent.futures.wait(running_steps)  # every step ended: one's failure raised below, the others' work kept
         steps.shutdown()
-        _, (records, rrna_tables, audit_stamp, tree, rrna_apart), (organelle, screened, organelle_tables) = \
-            [s.result() for s in running_steps]
+        _, (records, rrna_tables, audit_stamp, tree, rrna_apart), (organelle, screened, organelle_tables), \
+            (panel, sketch_job) = [s.result() for s in running_steps]
         extra_tables = rrna_tables + organelle_tables  # in the order the steps ran in until 2026-11-15
         writers = []
         if extras:
             with timed(stages, "intraspecific barcode gap", opts):
-                # a merged species' panel assemblies the named species' (since 2026-11-20)
-                writers.append(intraspecific_writer(opts, ncbi, dropped.jobs(merges.jobs(extras)), collected, records,
-                                                    organelle, vsearch))
+                writers.append(intraspecific_writer(opts, ncbi, panel_jobs, collected, records, organelle, vsearch,
+                                                    panel))
         inputs = {"odb": odb_mod.state_of(src_dir), "taxdump_md5": util.md5(os.path.join(src_dir, "taxdump.tar.gz")),
                   "sources": {n: sources.state_of(src_dir, n).get("version")
                               for n in ("EUKARYOME", "EUKARYOME_SSU", "ROD", "UniVec")},
@@ -3218,7 +3479,9 @@ def _main(argv, held):
         # (the assembly metadata: described before the copies' collection since 2026-11-20: the merge reads the
         # sketches)
         # protal's genome sketch of the species (since 2026-11-19, --protal): before the prune, the genomes there
-        sketch_writer, inputs["protal_sketch"], contig_rows = protal_step(opts, collected, stages, screen_state)
+        # (since 2026-12-09 with --protal_job made meanwhile by a job of its own, waited for here)
+        sketch_writer, inputs["protal_sketch"], contig_rows = protal_step(opts, collected, stages, screen_state,
+                                                                          sketch_job)
         if sketch_writer is not None:
             writers.append(sketch_writer)
         # the sketch genomes' contigs a GTDB genome holds (since 2026-12-09, format 9): the flagged left out of it
@@ -3229,15 +3492,22 @@ def _main(argv, held):
                                                 gtdb_release=(screen_state or {}).get("gtdb_release"),
                                                 **prokaryote_screen.contig_summary(contig_rows))
         drop_superseded(opts, job_map)
-        # without --keep_gb, every genome kept (since 2026-11-08; the manifest written all the same)
-        with genomes.cached_summaries():  # its done genomes read READ_THREADS at once (since 2026-11-11: one by one)
-            genomes.prefetch(opts.work, job_map)
-            rows_kept = genomes.prune(opts.genomes, opts.work,
-                                      float("inf") if opts.keep_gb is None else opts.keep_gb * 1e9, set(), firsts)
-        kept = sum(s for _a, s, st in rows_kept if st != "deleted")
-        say(f"genomes kept in {opts.genomes}: {kept / 1e9:.1f} GB ("
-            + ("no --keep_gb: none deleted)" if opts.keep_gb is None else
-               f"--keep_gb {opts.keep_gb:g}), {sum(st == 'deleted' for *_x, st in rows_kept)} deleted"))
+
+        def prune():
+            # without --keep_gb, every genome kept (since 2026-11-08; the manifest written all the same)
+            with genomes.cached_summaries():  # its done genomes read READ_THREADS at once (since 2026-11-11)
+                genomes.prefetch(opts.work, job_map)
+                rows_kept = genomes.prune(opts.genomes, opts.work,
+                                          float("inf") if opts.keep_gb is None else opts.keep_gb * 1e9, set(), firsts)
+            kept = sum(s for _a, s, st in rows_kept if st != "deleted")
+            say(f"genomes kept in {opts.genomes}: {kept / 1e9:.1f} GB ("
+                + ("no --keep_gb: none deleted)" if opts.keep_gb is None else
+                   f"--keep_gb {opts.keep_gb:g}), {sum(st == 'deleted' for *_x, st in rows_kept)} deleted"))
+        # the prune beside the reference labels, which read no genome nor done genome (since 2026-12-09; before them
+        # until then, the 2026-11-17 build's 14 minutes at no core), ended before the package names the genomes kept
+        pruning = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="prune")
+        pruned = pruning.submit(prune)
+        pruning.shutdown(wait=False)
         with timed(stages, "reference labels", opts):
             references = labels.references(
                 src_dir, sources.ready(src_dir, "EUKARYOME"), opts.ksgp_tax, say, opts.midori2,
@@ -3264,6 +3534,7 @@ def _main(argv, held):
             fates=fates, references=references)
         meta = functools.partial(metadata_mod.write, work=opts.work, tables=tables(src_dir, "genbank", opts.groups)
                                  + tables(src_dir, "refseq", opts.groups), jobs=job_map)
+        pruned.result()  # the genomes kept known before the package names them (genomes.tsv's `local`)
         out = package.write(os.path.join(opts.out, f"Eukore_{opts.version}"), opts.version, ncbi, collected,
                             loci_items(opts, src_dir), records, opts.genomes, inputs, organelle, references, hook,
                             metadata=meta, tables=extra_tables, writers=writers, threads=opts.threads, eukaryome=tree,

@@ -205,6 +205,10 @@ the read benchmark and every figure into `BENCH_RESULTS` (default `OUT/Eukore_<v
 the overview with the package's counts, and the website's Benchmarks page into `OUT/release/data`. Since 2026-11-19
 `build` and `final` submit both jobs after the final job themselves where `BENCH` is set (`BENCH_AFTER_FINAL=0`: not;
 without `BENCH` they say how to start them): the downloads once the final job ended well, the benchmark after them.
+With `--protal` in `FINAL_OPTS` the final job submits `bash tools/eukore.sh sketch` itself (since 2026-12-09;
+`SBATCH_SKETCH`, default `SBATCH_FINAL`'s; `SKETCH_APART=0`: the sketch made in the final job, after its other
+steps): protal's sketch and its contig screen, a job of their own beside the final job's later steps (below, the
+package stage's `--protal_job`).
 Its settings (the folders, the partitions, the build's options) are a small bash file,
 `tools/eukore.conf.example`, copied to `local/eukore.conf` or named by `$EUKORE_CONF`.
 
@@ -473,7 +477,8 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
     species representatives, since 2026-12-09 (format 9) r232's too, a genome of both once
     (`eukore/prokaryote_screen.py`: their sourmash sketches, k 31, scaled 1,000, r232's read from YACHT's index of
     them, indexed once
-    into `SOURCES/prokaryote_screen/`, ~6 GB of sorted hashes read memory-mapped by every reader of the genomes): a copy
+    into `SOURCES/prokaryote_screen/`, since 2026-12-09 beside the metadata and the merge above, ~6 GB of sorted
+    hashes read memory-mapped by every reader of the genomes): a copy
     whose window one GTDB genome holds 10% or more of (and 2 hashes or more) is `low`, flagged `prokaryote`, its GTDB
     genome and taxon in `busco/copies.tsv`'s `prokaryote` and `prokaryote_screen.tsv`;
   - since 2026-11-28 (format 8), unless `--no_species_pairs`: lists the species pairs whose copies are 98% alike or
@@ -501,7 +506,9 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
   - since 0.2: finds the 18S variable regions (cmalign; cached in `WORK/cmalign` batch by batch, an 18S cmalign
     failed on tried again by the next run) and runs the in-silico PCR;
   - takes the organelle genes of any genome not searched yet, checks them across species (since 0.2);
-  - since 0.2: measures the intraspecific panel's barcode gap;
+  - since 0.2: measures the intraspecific panel's barcode gap (since 2026-12-09 its assemblies' results read 16 at
+    once beside the rRNA and organelle steps; one after another after them until then, the 2026-11-17 build's 368 in
+    ~20 minutes);
   - names each species in PR2, EUKARYOME, KSGP and (since 0.2) SILVA, UNITE and MIDORI2, and finds its ids in Open
     Tree's taxonomy (`crossrefs.tsv`);
   - since 2026-11-19, with `--protal BIN`: makes protal's genome sketch of the package's species from the genomes
@@ -520,11 +527,23 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
     fetches the newest finished package's representatives the prune deleted (`--stage amend --amend_fetch` of that
     package; GTDB's sketches too), and the final job's prune cuts them back after. A rebuild into a new `OUT` names
     the last package with `SKETCH_FROM` in the settings (`none`: only the genomes on disk); where WORK holds done
-    genomes and no package is found, `build` and `final` stop and say so rather than sketch a part;
+    genomes and no package is found, `build` and `final` stop and say so rather than sketch a part.
+    Since 2026-12-09, with `--protal_job CMD` (`tools/eukore.sh`'s final job gives `bash eukore.sh sketch` where
+    `FINAL_OPTS` give `--protal`; `SKETCH_APART=0` not), the contig screen and the sketch are made by a job of their
+    own (`--stage sketch`, `SBATCH_SKETCH`, default `SBATCH_FINAL`), submitted once the copies' checks are done and
+    the panel's assemblies read, so that both run beside the rRNA, organelle and species steps rather than after them
+    (the 2026-11-17 final job's 9.5 hours, then for all eukaryotes ~300 core-hours of contig screen and the sketch's
+    ~10 hours). The request is `WORK/protal_sketch/job/request.json` (the sketch's genome table, its options, a
+    token); the job writes `end.json` with the token at its end. The step here waits for it, then finds its contig
+    screen and sketch kept (a genome table that differs since is said, and what differs made here). A job still
+    pending by then is cancelled and the sketch made here, as is one gone without its end; a rerun's final job takes
+    over a job still under way on the same request, and cancels one of another;
   - prunes `OUT/genomes` to `--keep_gb` where given (the model species first, then the smallest); without it, no
     genome file is deleted (since 2026-11-08). The rRNA donors and the intraspecific panel's assemblies are pruned
     with them (since 2026-11-16: with `--keep_gb` deleted once done, whatever the room); annotations, assembly
-    reports and notes stay;
+    reports and notes stay. Since 2026-12-09 the prune runs beside the reference labels, the files' sizes and done
+    genomes looked at 16 at once (until then one after another before them: the 2026-11-17 build's ~33,000 genomes
+    in 14 minutes);
   - writes `OUT/Eukore_<version>/`, with its benchmarks ([benchmarks.md](benchmarks.md)).
 
 ### Options
@@ -535,14 +554,14 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
 | `--out DIR` | required | where `Eukore_<version>/`, `release/` and `genomes/` (unless `--genomes`) go |
 | `--genomes DIR` | `OUT/genomes` | the genomes' folder: the fetch stage downloads each species' genome, its gene models and NCBI's assembly report into it, the process stage reads them from it, the package stage cuts it back to `--keep_gb`; the same for every stage (since 2026-11-09) |
 | `--sources DIR` | `WORK/sources` | the sources' folder: the fetch stage downloads into it what every other stage reads (NCBI's taxonomy and assembly tables, BUSCO's dataset, the marker set, the references' files); a folder of its own keeps them on a file system that keeps its files while WORK is elsewhere, e.g. on scratch. Builds may share it: a fetch takes its lock there too, one at a time. A moved folder serves as it was. A stage other than fetch stops at once without it (its `taxdump.tar.gz`); the same for every stage (since 2026-11-11) |
-| `--stage` | `all` | `fetch`, `process`, `package` or `all` (the three in turn); stages that follow one another, with commas: `process,package`, `fetch,process` (one run, one plan; since 2026-11-10); `release`: `OUT/release/` again of a finished `OUT/Eukore_<version>/` (since 2026-11-09); `amend`: a finished `OUT/Eukore_<version>/` given format 8's files in place, protal's genome sketch (`--protal`), the copies' prokaryote screen and the species pairs, its manifest written anew, then `OUT/release/` (since 2026-11-28; `--amend_fetch` first, on a node with internet) |
+| `--stage` | `all` | `fetch`, `process`, `package` or `all` (the three in turn); stages that follow one another, with commas: `process,package`, `fetch,process` (one run, one plan; since 2026-11-10); `release`: `OUT/release/` again of a finished `OUT/Eukore_<version>/` (since 2026-11-09); `amend`: a finished `OUT/Eukore_<version>/` given format 8's files in place, protal's genome sketch (`--protal`), the copies' prokaryote screen and the species pairs, its manifest written anew, then `OUT/release/` (since 2026-11-28; `--amend_fetch` first, on a node with internet); `sketch`: protal's sketch and its contig screen of the request a package stage's `--protal_job` wrote (since 2026-12-09; `tools/eukore.sh sketch`'s job) |
 | `--genomes_only` | | with `--stage process`: run the genomes, then the passes that take one genome at a time under its claim (since 2026-11-10: the backfill, the assembly metadata, the done folders' packing; since 2026-11-11 the organelle genes and the gene models' comparison, without fetching), and stop; the passes over all genomes (intraspecific panel, gene models to fetch) and what the runs left to a run without it after them all (`--stage process,package`: it waits for the genomes other runs still hold, runs what they left, then makes the passes and the package); for several runs on one WORK, e.g. a SLURM array ([A full build](#a-full-build-in-three-stages), `tools/eukore.sh`; since 2026-11-09). Since 2026-11-16 a run that found no genome left to run writes `WORK/process.nothing_left` with a digest of the steps' MAJORs ([since 2026-11-19](#when-a-step-runs-again-the-steps-versions); the code's text until then), options (but threads and the like), sources and genomes folder; a later run with the same digest ends within seconds, before reading the taxonomy (an array's tasks started after the work was done) |
 | `--done_folders` | | keep each genome's results as a folder of 8-14 small files (`WORK/done/<accession>/`, as every build before 2026-11-10) rather than one file (`WORK/done/<accession>.zip`, the default: for all eukaryotes some 30,000 files in place of 300,000 in 30,000 folders on the shared file system). Either way a WORK holding the other form is read as it is; without this flag the process stage packs the folders it finds |
 | `--no_release` | | the package stage writes no `OUT/release/` (the website's data and the downloads, a second copy of the package: since 2026-11-09 written last by default) |
 | `--groups` | all six | NCBI's assembly groups: `fungi`, `protozoa`, `plant`, `invertebrate`, `vertebrate_mammalian`, `vertebrate_other` (comma-separated) |
 | `--species` | | a trial: only the species inside these NCBI taxids' clades (comma-separated, or a file of one per line) |
 | `--loci FILE` | every BUSCO | call only these BUSCOs (one per line, or a loci table's first column): a quicker trial |
-| `--version` | `YYYY.MM` of today | the package's version, in its folder's name (Eukore's own version, 0.2.9, is in the manifest's `eukore`) |
+| `--version` | `YYYY.MM` of today | the package's version, in its folder's name (Eukore's own version, 0.2.10, is in the manifest's `eukore`) |
 | `-V` | | print Eukore's own version and exit |
 | `--keep_gb` | none: no genome deleted | the genomes kept in `OUT/genomes`, GB: cut back to it before the package is written (its `genomes.tsv` says which are kept); with it, a superseded assembly's genome file is deleted once the new one is done too; the rRNA donors and the intraspecific panel's assemblies are pruned with the rest (since 2026-11-16) (until 2026-11-08 the default was 1000) |
 | `-t`, `--threads` | 8 | threads in all; since 2026-11-09 also those that compress every `.gz` file the build writes (BGZF: the package's and the release's at level 9, the work folder's at 6) |
@@ -565,6 +584,7 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
 | `--amend_fetch` | | with `--stage amend`: only GTDB's sketches and the package's genomes protal's sketch takes that are not in `--genomes` (the prune deleted them) fetched, `--downloads` at a time: a download node's job before `--stage amend` itself |
 | `--protal BIN` | none made | protal, which makes its genome sketch of the package's species before the prune (`metadata/protal_sketch.bin`, which protal's database builds merge into their own sketch; since 2026-11-19), in the release a download of its own (`Eukore_<version>_protal_sketch.bin`); not looked for on the PATH |
 | `--protal_sketch_kmers N` | 5000 | the protal sketch's entries for a species whose genome is `--protal_sketch_mb` Mb, growing with its genome's size to the power `--protal_sketch_exponent`, at least N, no upper bound (`protal sketch --kmers`, `--kmers_min`): by default 6,600 for a genome of 12 Mb, 16,700 for 500 Mb, 26,200 for 3 Gb; for all eukaryotes (33,341 species) ~490 M entries, ~5.9 GB, ~37 GB of memory while protal sketch runs. protal's database build takes them all |
+| `--protal_job CMD` | made in the package stage | with `--protal`: the sketch and its contig screen made by a job of its own, which CMD submits (its stdout's last line the SLURM job's id; `bash tools/eukore.sh sketch`, which runs `--stage sketch`), once the copies' checks are done; the package stage waits for it before the prune, and makes the sketch itself where the job is still pending then or ended without its end (since 2026-12-09) |
 | `--protal_sketch_mb MB` | 4 | the genome size, Mb, that has `--protal_sketch_kmers` entries (`protal sketch --kmers_mb`): a prokaryote's |
 | `--protal_sketch_exponent A` | 0.25 | the power of the genome's size over `--protal_sketch_mb` that scales its entries (`protal sketch --kmers_exponent`, protal 2.3.10 or later; since 2026-11-20): a genome 10,000 times the size has 10 times the entries; 1: in proportion |
 | `--no_rescue` | the rescue pass on (with `esl-translate` on the PATH) | no rescue pass of the BUSCOs miniprot missed ([methods.md](methods.md)) |
@@ -689,7 +709,7 @@ backfilled steps, the rRNA donors, the release's downloads) have no version yet:
 | `WORK/sources/` (or `--sources`) | the sources, with their versions and checks (`source.json`, `labels.json`, ...) |
 | `WORK/done/<accession>.zip` (`WORK/done/<accession>/` before 2026-11-10 and with `--done_folders`) | each genome's calls (`loci.tsv`, `copies.fna`, `features.tsv`), windows, rRNA (`rrna.tsv`), FCS-GX's ranges; for a species of BUSCO's dataset, its calls made without its own proteins (`held_out.tsv`, the OrthoDB benchmark's) |
 | `WORK/organelle/`, `WORK/published/` | the organelle genes' searches; the published rRNA reads' annotation |
-| `WORK/protal_sketch/` | since 2026-11-19, with `--protal`: protal's genome sketch (`protal_sketch.bin`), the genome table and gene positions it was made from (`genomes.tsv`, `gene_positions.tsv`), its key (`key.json`) and protal's output (`sketch.log`); a rerun reuses it where the key is the same, or where the genomes it was made from have been pruned since (said stale) |
+| `WORK/protal_sketch/` | since 2026-11-19, with `--protal`: protal's genome sketch (`protal_sketch.bin`), the genome table and gene positions it was made from (`genomes.tsv`, `gene_positions.tsv`), its key (`key.json`) and protal's output (`sketch.log`); a rerun reuses it where the key is the same, or where the genomes it was made from have been pruned since (said stale). Since 2026-12-09, with `--protal_job`, `job/`: the package stage's request to the sketch job (`request.json`), the job's id (`job.json`) and its end (`end.json`) |
 
 ### The evaluation bundle
 

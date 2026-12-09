@@ -1294,9 +1294,17 @@ def collect(ncbi, job_map, species_set, chosen, work_folder):
     assembly's sequence that is another species' RefSeq organelle record (chosen): NCBI's RefSeq assembly of a species
     can carry another species' RefSeq organelle genome as its own (Salvelinus sp. IW2-2015's chrMT is NC_000861.1,
     Salvelinus alpinus' mitogenome), which went into the package under both species, one record name
-    (<seqid>_<gene>) twice; protal's mito_records.py stopped on it."""
+    (<seqid>_<gene>) twice; protal's mito_records.py stopped on it. Each assembly's search file read once, READ_THREADS
+    at once (since 2026-12-09: once for each organelle RefSeq has none of, one after another)."""
     by_species = {int(j["species_taxid"]): (acc, j) for acc, j in job_map.items() if not j.get("path")}
     refseq_of = {r["seqid"]: sp for (sp, _o), rows in chosen.items() for r in rows}  # RefSeq's record -> its species
+    needed = sorted({by_species[sp][0] for sp in species_set if sp in by_species
+                     and any((sp, organelle) not in chosen for organelle in KINDS)})
+
+    def read(acc):
+        path = assembly_file(work_folder, acc)
+        return assembly_rows(path) if os.path.isfile(path) else []
+    of_assembly = dict(zip(needed, util.threaded(read, needed)))
     out = []
     for sp in sorted(species_set):
         for organelle in KINDS:
@@ -1306,11 +1314,9 @@ def collect(ncbi, job_map, species_set, chosen, work_folder):
                     rows.append(dict(r, taxid=int(r["taxid"]), source="refseq", accession="-"))
             elif sp in by_species:
                 acc, job = by_species[sp]
-                path = assembly_file(work_folder, acc)
-                if os.path.isfile(path):
-                    rows += [dict(r, taxid=int(job.get("taxid") or sp), source="assembly", accession=acc)
-                             for r in assembly_rows(path)
-                             if r["organelle"] == organelle and refseq_of.get(r["seqid"], sp) == sp]
+                rows += [dict(r, taxid=int(job.get("taxid") or sp), source="assembly", accession=acc)
+                         for r in of_assembly[acc]
+                         if r["organelle"] == organelle and refseq_of.get(r["seqid"], sp) == sp]
             animal, plant = is_animal(ncbi, sp), EMBRYOPHYTA in ncbi.ancestors(ncbi.merged.get(sp, sp))
             for r in sorted(rows, key=lambda r: GENES.index(r["gene"])):
                 seq = r["sequence"]

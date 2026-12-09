@@ -274,18 +274,19 @@ def about_of(kept, state, stale=None):
 
 
 def build(binary, genomes, genome_file, work, kmers=KMERS, mb=MB, threads=1, left_out=(), log=print, exponent=EXPONENT,
-          memory=None, contigs=None):
+          memory=None, contigs=None, table=None):
     """protal's sketch of the package's species (module docstring), made by binary in WORK/protal_sketch/ or kept from
     an earlier run -> (its path, or None where there is none: a failure is said, never raised past here; the
-    manifest's inputs.protal_sketch, or None). genomes, genome_file, left_out: table_rows'; kmers, mb, exponent:
-    entries'; memory: the bytes the build may use (opts.memory), protal's --memory_gb made of it as protal starts
-    (memory_for) where the binary takes the option; contigs: {accession: [(contig, length)]} of the contigs left out
-    whole (since 2026-12-09: prokaryote_screen.flagged_contigs; positions), None where not screened (the manifest
-    then says nothing of them). The key changes with them (gene_positions.tsv's MD5)."""
+    manifest's inputs.protal_sketch, or None). genomes, genome_file, left_out: table_rows'; or table (since
+    2026-12-09): table_rows' result, made before (the sketch job's request); kmers, mb, exponent: entries'; memory: the
+    bytes the build may use (opts.memory), protal's --memory_gb made of it as protal starts (memory_for) where the
+    binary takes the option; contigs: {accession: [(contig, length)]} of the contigs left out whole (since 2026-12-09:
+    prokaryote_screen.flagged_contigs; positions), None where not screened (the manifest then says nothing of them).
+    The key changes with them (gene_positions.tsv's MD5)."""
     folder = os.path.join(work, FOLDER)
     os.makedirs(folder, exist_ok=True)
     sketch, partial = os.path.join(folder, SKETCH), os.path.join(folder, SKETCH + PARTIAL)
-    rows, missing = table_rows(genomes, genome_file, left_out)
+    rows, missing = table if table is not None else table_rows(genomes, genome_file, left_out)
     keys = list(dict.fromkeys(k for k, _a, _p in rows))
     log(f"protal sketch: {len(keys):,} species' genomes on disk ({len(rows) - len(keys):,} further assemblies of "
         f"them)" + (f"; {len(missing):,} species of the package without their genome file (pruned?), not in it "
