@@ -2,7 +2,7 @@
 """Tests of the prokaryote screen's GTDB releases and whole contigs (since 2026-12-09; eukore/prokaryote_screen.py,
 eukore/protal_sketch.py, tools/gtdb_sketches.sh) with small stand-in sketches: two releases indexed together (a genome
 in both once, from the newer release's sketch, with the newest metadata), the fetch going on where a release's
-sketches are not served, a genome's contigs screened (a bacterium's of either release flagged, a eukaryote's not, one
+sketches are not served or a host's page comes in their place (removed, and left out of the index), a genome's contigs screened (a bacterium's of either release flagged, a eukaryote's not, one
 holding a copy with introns never), each genome's screen kept and made again under another index, the flagged
 contigs' whole spans in protal's gene positions (the sketch made again with them), and the sketches made from GTDB's
 genomes by the tool. Those needing sourmash are skipped without it.
@@ -106,12 +106,19 @@ class TestReleaseTable(unittest.TestCase):
         with tempfile.TemporaryDirectory() as src:
             asked, said = [], []
 
-            def download(url, dest, refuse=(R232.sketches_url,)):
+            def download(url, dest, refuse=(R232.sketches_url,), page=()):
                 asked.append(url)
                 if url in refuse:
                     raise OSError(f"{url}: not found")
-                with open(dest, "w") as fh:
-                    fh.write("x")
+                if url in page:  # a host in maintenance: its page with status 200 for every file (2026-12-09)
+                    with open(dest, "w") as fh:
+                        fh.write("<html><title>This cluster is currently undergoing scheduled maintenance</title>")
+                elif dest.endswith(".zip"):
+                    with zipfile.ZipFile(dest, "w") as z:
+                        z.writestr("signatures/0.sig.gz", gzip.compress(b"[]"))
+                else:
+                    with gzip.open(dest, "wt") as fh:
+                        fh.write("x")
             self.assertFalse(ps.has_sources(src))
             ps.fetch(src, download, said.append)
             self.assertEqual(len(asked), 6)
@@ -124,11 +131,36 @@ class TestReleaseTable(unittest.TestCase):
             asked.clear()
             ps.fetch(src, download, said.append)
             self.assertEqual(asked, [R232.sketches_url])
-            # r232's sketches alone are sources too
-            os.remove(os.path.join(folder, R226.sketches))
+            # a page served in the sketches' place (status 200): removed, said, not a source
+            said.clear()
+            ps.fetch(src, functools.partial(download, refuse=(), page=(R232.sketches_url,)), said.append)
+            self.assertFalse(os.path.exists(os.path.join(folder, R232.sketches)))
+            self.assertTrue(any(s.startswith("WARNING:") and "not a zip file" in s and "232.0" in s for s in said),
+                            said)
+            # one saved before (by a build of before 2026-12-09): removed, fetched again
             with open(os.path.join(folder, R232.sketches), "w") as fh:
-                fh.write("made by tools/gtdb_sketches.sh")
+                fh.write("<html>maintenance</html>")
+            self.assertNotIn(R232.sketches, [s["file"] for s in ps.sources_of(folder)])
+            said.clear()
+            ps.fetch(src, functools.partial(download, refuse=()), said.append)
+            self.assertTrue(any("is not a zip file" in s and "fetched again" in s for s in said), said)
+            self.assertTrue(zipfile.is_zipfile(os.path.join(folder, R232.sketches)))
+            # a metadata file that is a page: removed, raised as not fetched
+            os.remove(os.path.join(folder, R232.metadata[0]))
+            with self.assertRaises(OSError):
+                ps.fetch(src, functools.partial(download, refuse=(), page=(f"{R232.url}/{R232.metadata[0]}",)),
+                         quiet)
+            self.assertFalse(os.path.exists(os.path.join(folder, R232.metadata[0])))
+            # r232's sketches alone are sources too; a page alone is not
+            os.remove(os.path.join(folder, R226.sketches))
             self.assertTrue(ps.has_sources(src))
+            with open(os.path.join(folder, R232.sketches), "w") as fh:
+                fh.write("<html>maintenance</html>")
+            self.assertFalse(ps.has_sources(src))
+            with zipfile.ZipFile(os.path.join(folder, R232.sketches), "w") as z:
+                z.writestr("made by tools/gtdb_sketches.sh", b"")
+            self.assertTrue(ps.has_sources(src))
+            download(f"{R232.url}/{R232.metadata[0]}", os.path.join(folder, R232.metadata[0]))  # the page's case's
             # a metadata file not served: raised, once the others are tried
             os.remove(os.path.join(folder, R226.metadata[0]))
             asked.clear()
@@ -183,8 +215,14 @@ class TestTwoReleases(unittest.TestCase):
             write_release(src, R226)
             first = ps.index(src, 1, log=quiet)
             self.assertEqual((first["genomes"], first["gtdb_release"]), (2, ["226.0"]))
-            write_release(src, R232)  # another release's sketches: made again
+            # a page saved in r232's sketches' place (2026-12-09, a host in maintenance): said, left out, not raised
+            with open(os.path.join(ps.folder_of(src), R232.sketches), "w") as fh:
+                fh.write("<html><title>This cluster is currently undergoing scheduled maintenance</title></html>")
             said = []
+            self.assertEqual(ps.index(src, 1, log=said.append), first)
+            self.assertTrue(any(s.startswith("WARNING:") and "not a zip" in s and "232.0" in s for s in said), said)
+            write_release(src, R232)  # another release's sketches: made again
+            said.clear()
             again = ps.index(src, 1, log=said.append)
             self.assertEqual((again["genomes"], again["gtdb_release"]), (3, ["226.0", "232.0"]))
             self.assertTrue(said)

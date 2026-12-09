@@ -1104,8 +1104,11 @@ Since 2026-12-09 the screen's index (`prokaryote_screen.index`) holds GTDB r232'
 r226's, each genome once (a genome of both, by its accession, from r232's sketch), its taxonomy and NCBI category from
 the newest metadata that lists it, and its release; the copies' windows are screened against both. sourmash publishes a
 release's sketches some time after GTDB does: where r232's are not served the fetch says so and the build goes on with
-r226's, and `tools/gtdb_sketches.sh` makes them from GTDB's genomes (`sourmash sketch dna`, k 31, scaled 1,000, each
-named by its accession). With `--protal`, the whole contigs of protal's sketch genomes (each species' representative
+r226's. A file that is not what its name says (a sketches file no zip, a metadata file no gzip) counts as not served:
+on 2026-12-09 sourmash's host, in maintenance, answered every file with its maintenance page (status 200), which was
+saved as r232's sketches and stopped the index. The fetch removes such a file, now or left by a build before, and
+fetches it again; the index says so and leaves that release out. `tools/gtdb_sketches.sh` makes a release's sketches
+from GTDB's genomes (`sourmash sketch dna`, k 31, scaled 1,000, each named by its accession). With `--protal`, the whole contigs of protal's sketch genomes (each species' representative
 and its further assemblies on disk) are hashed as a window is and judged by the window's rule
 (`prokaryote_screen.screen_all_contigs`): a contig one GTDB genome holds 10% or more of (2 hashes at least), or half of
 4 or fewer, is that genome's DNA (93% ANI or more over the whole contig) and left out of the sketch whole, as a

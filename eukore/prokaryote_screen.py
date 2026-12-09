@@ -111,11 +111,30 @@ def folder_of(src_dir):
     return os.path.join(src_dir, FOLDER)
 
 
+def looks_right(path):
+    """Whether a fetched file is what its name says: a .zip a zip, a .gz gzip's. A page a host serves in its place with
+    status 200 is not (2026-12-09: farm.cse.ucdavis.edu, in maintenance, sent every file's request to a 43 KB page,
+    which was saved as r232's sketches and stopped the index)."""
+    if path.endswith(".zip"):
+        return zipfile.is_zipfile(path)
+    if path.endswith(".gz"):
+        with open(path, "rb") as fh:
+            return fh.read(2) == b"\x1f\x8b"
+    return True
+
+
+def is_sketches(path):
+    """Whether a release's sketches are there: a zip file (looks_right), not a page saved in its place."""
+    return os.path.isfile(path) and looks_right(path)
+
+
 def fetch(src_dir, download, log=print):
     """Each release's sketches and metadata (RELEASES) into SOURCES/prokaryote_screen/ (each kept where there): ~3.7 GB
     and ~230 MB a release. A release's sketches not served (since 2026-12-09: sourmash publishes a release's some time
     after GTDB, and its host may be down) are said and the other files fetched: tools/gtdb_sketches.sh makes them from
-    GTDB's genomes. A metadata file not fetched raises OSError once every other file has been tried."""
+    GTDB's genomes. A metadata file not fetched raises OSError once every other file has been tried. A file that is
+    not what its name says (looks_right: a host's page in its place), fetched now or before, is removed and counts as
+    not fetched (since 2026-12-09)."""
     folder = folder_of(src_dir)
     os.makedirs(folder, exist_ok=True)
     failed = []
@@ -123,10 +142,19 @@ def fetch(src_dir, download, log=print):
         for name, url in [(rel.sketches, rel.sketches_url)] + [(m, f"{rel.url}/{m}") for m in rel.metadata]:
             dest = os.path.join(folder, name)
             if os.path.isfile(dest):
-                continue
+                if looks_right(dest):
+                    continue
+                log(f"prokaryote screen: {dest} ({os.path.getsize(dest):,} bytes) is not a {name.rsplit('.', 1)[-1]} "
+                    "file (a page served in its place): removed, fetched again")
+                os.remove(dest)
             log(f"prokaryote screen: fetching {url}")
             try:
                 download(url, dest)
+                if not looks_right(dest):
+                    size = os.path.getsize(dest)
+                    os.remove(dest)
+                    raise OSError(f"{size:,} bytes, not a {name.rsplit('.', 1)[-1]} file (a page served in its "
+                                  "place, e.g. the host's maintenance page)")
             except OSError as e:
                 if name != rel.sketches:
                     failed.append(f"{url}: {e}")
@@ -138,18 +166,18 @@ def fetch(src_dir, download, log=print):
 
 
 def has_sources(src_dir):
-    """Whether any release's sketches are in SOURCES (index() indexes those there)."""
-    return any(os.path.isfile(os.path.join(folder_of(src_dir), rel.sketches)) for rel in RELEASES)
+    """Whether any release's sketches are in SOURCES (is_sketches; index() indexes those there)."""
+    return any(is_sketches(os.path.join(folder_of(src_dir), rel.sketches)) for rel in RELEASES)
 
 
 def sources_of(folder):
-    """The files an index is made of (since 2026-12-09): each release's sketches and metadata files there ->
-    [dict(file, bytes, mtime, release)] (state.json's `source`; another list: the index made again)."""
+    """The files an index is made of (since 2026-12-09): each release's sketches (is_sketches) and metadata files
+    there -> [dict(file, bytes, mtime, release)] (state.json's `source`; another list: the index made again)."""
     out = []
     for rel in RELEASES:
         for name in (rel.sketches, *rel.metadata):
             path = os.path.join(folder, name)
-            if os.path.isfile(path):
+            if is_sketches(path) if name == rel.sketches else os.path.isfile(path):
                 out.append(dict(file=name, bytes=os.path.getsize(path), mtime=int(os.path.getmtime(path)),
                                 release=rel.name))
     return out
@@ -237,9 +265,17 @@ def index(src_dir, threads=1, log=print):
     """The screen's index in SOURCES/prokaryote_screen/ (module docstring), made where there is none of this VERSION
     and these files (sources_of) -> its state, or None where no release's sketches are there. Every release whose
     sketches are there indexed (since 2026-12-09), the newest first: a genome in an older one too (genome_key) is left
-    out of that one, its taxonomy and category the newest metadata's that lists it."""
+    out of that one, its taxonomy and category the newest metadata's that lists it. A release's sketches file that is no
+    zip (is_sketches: a page saved in its place) is said and left out (since 2026-12-09; it stopped the index before)."""
     folder = folder_of(src_dir)
-    present = [rel for rel in RELEASES if os.path.isfile(os.path.join(folder, rel.sketches))]
+    present = []
+    for rel in RELEASES:
+        path = os.path.join(folder, rel.sketches)
+        if is_sketches(path):
+            present.append(rel)
+        elif os.path.isfile(path):
+            log(f"WARNING: prokaryote screen: {path} ({os.path.getsize(path):,} bytes) is not a zip (a page served in "
+                f"its place): GTDB {rel.name} left out of the index; remove it, and the fetch stage fetches it again")
     if not present:
         return None
     source = sources_of(folder)
