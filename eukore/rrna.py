@@ -21,13 +21,16 @@ labelled by NCBI taxid, checked without any KSGP.
   contaminant's operon in ROD's assembly).
 """
 
+import array
 import collections
 import concurrent.futures
+import hashlib
 import os
 import random
 import re
 import subprocess
 import tempfile
+import threading
 import time
 
 import numpy as np
@@ -656,7 +659,6 @@ def resplit(saved, sets_of, barrnap, itsx=None, threads=1, work=None, log=None):
     record holding every piece), its rows in place of the group's -> {accession: rows}. sets_of: {accession: ITSx's
     sets}. Each holder's rows are kept under work/rrna/joined.<digest of joined's limits> (a line a holder: its
     sequence's digest and the rows), so that each is extracted once."""
-    import hashlib  # noqa: PLC0415
     import json  # noqa: PLC0415
     groups = {acc: joined_groups(rows) for acc, rows in saved.items()}
     groups = {acc: g for acc, g in groups.items() if g}
@@ -1021,14 +1023,6 @@ def identity(a, b):
     return 1 - best / m
 
 
-TYPE_Q = 8  # the q-grams of types_of's filter
-
-
-def grams(seq, q=TYPE_Q):
-    """A sequence's q-grams and how often each is in it."""
-    return collections.Counter(seq[i:i + q] for i in range(len(seq) - q + 1))
-
-
 def max_edits(m, threshold):
     """The most edits a shorter sequence of m bases may have for identity's 1 - edits / m to reach threshold (as
     identity's floats compare)."""
@@ -1040,56 +1034,82 @@ def max_edits(m, threshold):
     return e
 
 
-def may_reach(a, a_grams, b, b_grams, threshold, q=TYPE_Q):
-    """False where identity(a, b) is below threshold for certain, by the q-gram lemma (since 2026-11-12): the shorter
-    (identity's: a where as long), aligned with e edits to a stretch of the longer, has at least m - q + 1 - q*e of its
-    m - q + 1 q-grams in it. True where it may reach it (identity then says)."""
-    if len(a) > len(b):
-        a, a_grams, b, b_grams = b, b_grams, a, a_grams
-    m = len(a)
-    if not m:
-        return True
-    e = max_edits(m, threshold)
-    if e < 0:
-        return False
-    need = m - q + 1 - q * e
-    if need <= 0:
-        return True
-    return sum(map(a_grams.__getitem__, a_grams.keys() & b_grams.keys())) >= need
-
-
 PRE_Q = 4  # the q-grams of types_of's first filter, against every type at once
+TYPE_Q = 8  # the q-grams of its second filter, against the types the first leaves
+TYPE_CHUNK = 64  # the types the second filter takes at once, in their order (a sequence's first match ends it)
 _BASE = np.full(256, 4, dtype=np.int64)
 _BASE[np.frombuffer(b"ACGT", dtype=np.uint8)] = np.arange(4)
+_BYTE_BITS = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 
 
-def short_grams(seq, q=PRE_Q):
-    """A sequence's q-grams of A, C, G and T (upper case) as counts (4**q of them), and how many of its q-grams hold
-    another character (types_of's first filter counts each of those as shared)."""
-    a = _BASE[np.frombuffer(seq.upper().encode("ascii", "replace"), dtype=np.uint8)]
+def _encoded(seq):
+    """A sequence's characters, upper case, as 0-3 (A, C, G, T) and 4 (any other)."""
+    return _BASE[np.frombuffer(seq.upper().encode("ascii", "replace"), dtype=np.uint8)]
+
+
+def _gram_codes(a, q):
+    """An encoded sequence's q-grams of A, C, G and T as numbers (0 to 4**q - 1), and how many of its q-grams hold
+    another character."""
     n = len(a) - q + 1
     if n <= 0:
-        return np.zeros(4 ** q, dtype=np.int32), 0
+        return np.zeros(0, dtype=np.int64), 0
     other = np.convolve(a == 4, np.ones(q, dtype=np.int64), "valid") > 0
     code = np.zeros(n, dtype=np.int64)
     for i in range(q):
         code = code * 4 + (a[i:i + n] & 3)
-    return np.bincount(code[~other], minlength=4 ** q).astype(np.int32), int(other.sum())
+    return code[~other], int(other.sum())
+
+
+def short_grams(seq, q=PRE_Q, a=None):
+    """A sequence's q-grams of A, C, G and T (upper case) as counts (4**q of them), and how many of its q-grams hold
+    another character (types_of's first filter counts each of those as shared). a: the sequence _encoded."""
+    codes, other = _gram_codes(_encoded(seq) if a is None else a, q)
+    return np.bincount(codes, minlength=4 ** q).astype(np.int32), other
+
+
+def gram_set(seq, a=None):
+    """types_of's second filter's view of a sequence (since 2026-12-09): its TYPE_Q-grams of A, C, G and T (upper
+    case) as a set of bits (packed in uint64s), those it holds more than once and their further copies, and how many
+    of its TYPE_Q-grams hold another character. a: the sequence _encoded."""
+    codes, other = _gram_codes(_encoded(seq) if a is None else a, TYPE_Q)
+    bits = np.zeros(4 ** TYPE_Q, dtype=bool)
+    bits[codes] = True
+    more = copies = np.zeros(0, dtype=np.int64)
+    if len(codes) > np.count_nonzero(bits):
+        more, copies = np.unique(codes, return_counts=True)
+        more, copies = more[copies > 1], copies[copies > 1] - 1
+    return np.packbits(bits, bitorder="little").view(np.uint64), more, copies, other
+
+
+def _byte_bits(x):
+    """The bits set in each row of x (uint64s), by a table of bytes (numpy before 2 has no bitwise_count)."""
+    return _BYTE_BITS[x.view(np.uint8)].sum(axis=-1, dtype=np.int64)
+
+
+def _popcount(x):
+    """The bits set in each row of x (uint64s)."""
+    if hasattr(np, "bitwise_count"):
+        return np.bitwise_count(x).sum(axis=-1, dtype=np.int64)
+    return _byte_bits(x)
 
 
 def types_of(exons):
     """Sequences -> {sequence: type number}, each the first type whose first sequence it is SAME_TYPE identical to,
-    the commonest first. A pair the q-gram lemma rules out is not aligned (may_reach; since 2026-11-12: every pair was,
-    in pure Python, and a species of thousands of distinct reads held the package stage for hours): the types the
-    same.
+    the commonest first. A pair the q-gram lemma rules out is not aligned (since 2026-11-12: every pair was, in pure
+    Python, and a species of thousands of distinct reads held the package stage for hours): the shorter of a pair (m
+    bases), within the e edits SAME_TYPE allows of a stretch of the longer, keeps at least m - q + 1 - q*e of its
+    q-grams whole, each one of the longer's. identity decides the others, the types the same.
 
-    Since 2026-11-12 (later that day) the lemma is first tested on PRE_Q-grams against every type at once (numpy):
-    the shorter of a pair, within the edits SAME_TYPE allows of a stretch of the longer, shares at least m - q + 1 - q*e
-    q-grams with it, counted as the smaller of the two counts of each, a q-gram holding another base than ACGT
-    (either's, the more) counted shared; a pair it rules out could not reach SAME_TYPE, the others go on to may_reach
-    and identity as before, the types the same. Until then each sequence was tested against each type in turn: an
-    assembly's 10,000 rDNA copies with 1-2% errors (each its own type) took ~3.5 hours on one core, typed once for
-    its species and again for its genome by the own-species check and the screen."""
+    The lemma is tested in two filters, each against many types at once (numpy), each q-gram counted as the smaller
+    of its two counts: on PRE_Q-grams against every type (since 2026-11-12, later that day), a q-gram holding another
+    base than ACGT (either's, the more) counted shared; then on TYPE_Q-grams against the types the first leaves,
+    TYPE_CHUNK at a time in their order (since 2026-12-09: the q-grams both hold as sets of bits, then the further
+    copies of those either holds more than once), the fewer q-grams holding another base counted shared. Until
+    2026-12-09 the second filter took each pair in turn on Python's Counters of 8-grams (~0.2 ms a pair; each type's
+    Counter ~190 KB): an assembly's error-rich rDNA array (24,611 distinct copies, 16,148 types) took 16-26 minutes on
+    one core, typed at once for its species, its genome's own-species search and its screen, the checks waiting for
+    it. Until 2026-11-12 (later) each sequence was tested against each type in turn: an assembly's 10,000 rDNA copies
+    with 1-2% errors (each its own type) took ~3.5 hours."""
     counts = exons if isinstance(exons, dict) else collections.Counter(exons)  # a Counter: a pool's task (species_types)
     order = sorted(counts.items(), key=lambda kv: (-kv[1], -len(kv[0]), kv[0]))
     reps, out = [], {}
@@ -1097,70 +1117,148 @@ def types_of(exons):
         return out
     most = max(len(s) for s, _n in order)
     edits = np.array([0] + [max_edits(m, SAME_TYPE) for m in range(1, most + 1)], dtype=np.int64)
-    counts = np.zeros((min(len(order), 64), 4 ** PRE_Q), dtype=np.int32)
-    lengths, others = np.zeros(len(order), dtype=np.int64), np.zeros(len(order), dtype=np.int64)
+    room = min(len(order), 64)  # the types' rows, doubled as they fill
+    shorts = np.zeros((room, 4 ** PRE_Q), dtype=np.int16 if most < 2 ** 15 else np.int32)
+    mins = np.zeros_like(shorts)  # the first filter's smaller counts, written in place
+    sets = np.zeros((room, 4 ** TYPE_Q // 64), dtype=np.uint64)
+    # each type's length and q-grams holding another base (PRE_Q's, TYPE_Q's); its TYPE_Q-grams held more than once
+    # and their further copies, from more_at[i] to more_at[i + 1] in more and copies
+    lengths, others, long_others = (np.zeros(len(order), dtype=np.int64) for _ in range(3))
+    more_at, more, copies = np.zeros(len(order) + 1, dtype=np.int64), np.zeros(64, np.int64), np.zeros(64, np.int64)
+    extra = np.zeros(4 ** TYPE_Q, dtype=np.int64)  # a sequence's further copies of each TYPE_Q-gram, while tested
     for seq, _n in order:
-        g = None
-        if reps:
-            t = len(reps)
-            v, w = short_grams(seq)
+        a = _encoded(seq)
+        v, w = short_grams(seq, a=a)
+        v = v.astype(shorts.dtype)
+        bits, seq_more, seq_copies, long_w = gram_set(seq, a)
+        t = len(reps)
+        if t:
             m = np.minimum(len(seq), lengths[:t])
             e = edits[m]
             need = m - PRE_Q + 1 - PRE_Q * e
-            shared = np.minimum(counts[:t], v).sum(axis=1, dtype=np.int64) + np.maximum(others[:t], w)
-            maybe = np.flatnonzero((m == 0) | ((e >= 0) & ((need <= 0) | (shared >= need))))
-            if len(maybe):
-                g = grams(seq)
-            for i in maybe.tolist():
-                rep, rep_grams = reps[i]
-                if may_reach(seq, g, rep, rep_grams, SAME_TYPE) and identity(seq, rep) >= SAME_TYPE:
+            shared = np.minimum(shorts[:t], v, out=mins[:t]).sum(axis=1, dtype=np.int32) + np.maximum(others[:t], w)
+            # an empty sequence is no type's (identity 0)
+            maybe = np.flatnonzero((m > 0) & (e >= 0) & ((need <= 0) | (shared >= need)))
+            extra[seq_more] = seq_copies
+            for at in range(0, len(maybe), TYPE_CHUNK):
+                some = maybe[at:at + TYPE_CHUNK]
+                need = m[some] - TYPE_Q + 1 - TYPE_Q * e[some]
+                # the q-grams both hold, once each, then their further copies both hold
+                shared = _popcount(sets[some] & bits) + np.minimum(long_others[some], long_w)
+                lo, n = more_at[some], more_at[some + 1] - more_at[some]
+                if len(seq_more) and n.any():
+                    ends = np.cumsum(n)
+                    at_more = np.arange(ends[-1]) + np.repeat(lo - ends + n, n)
+                    both = np.concatenate(([0], np.cumsum(np.minimum(extra[more[at_more]], copies[at_more]))))
+                    shared += both[ends] - both[ends - n]
+                i = next((i for i in some[(need <= 0) | (shared >= need)].tolist()
+                          if identity(seq, reps[i]) >= SAME_TYPE), None)
+                if i is not None:
                     out[seq] = i + 1
                     break
+            extra[seq_more] = 0
             if seq in out:
                 continue
-        else:
-            v, w = short_grams(seq)
-        if len(reps) == len(counts):
-            counts = np.concatenate([counts, np.zeros_like(counts)])
-        counts[len(reps)], lengths[len(reps)], others[len(reps)] = v, len(seq), w
-        reps.append((seq, g if g is not None else grams(seq)))
-        out[seq] = len(reps)
+        if t == len(shorts):
+            shorts, mins, sets = (np.concatenate([x, np.zeros_like(x)]) for x in (shorts, mins, sets))
+        lo, hi = more_at[t], more_at[t] + len(seq_more)
+        while hi > len(more):
+            more, copies = (np.concatenate([x, np.zeros_like(x)]) for x in (more, copies))
+        more[lo:hi], copies[lo:hi], more_at[t + 1] = seq_more, seq_copies, hi
+        shorts[t], sets[t] = v, bits
+        lengths[t], others[t], long_others[t] = len(seq), w, long_w
+        reps.append(seq)
+        out[seq] = t + 1
     return out
 
 
 SLOW_TYPES = 60  # seconds a species' typing takes for species_types to name it
 
 
-def timed_types(seqs):
-    """types_of's, and the seconds it took (a pool's task)."""
+def timed_types(counts):
+    """types_of's numbers in the order of counts' sequences, and the seconds it took (a pool's task; since 2026-12-09
+    the sequences are not sent back)."""
     began = time.time()
-    return types_of(seqs), time.time() - began
+    types = types_of(counts)
+    return array.array("i", (types[s] for s in counts)), time.time() - began
 
 
-def species_types(parts, threads=1, log=None, what="species"):
+class Typings:
+    """The 99% typings of rRNA checks run at once (finish's: by species, by the own-species check's genomes and
+    sources, by the screen's genomes; since 2026-12-09): a group of 18S that another check has typed, or is typing,
+    with the same 18S each as often is not typed again (its types depend on that alone), the second check waiting for
+    the first's. A group is known by a digest of its 18S and their counts."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.known = {}  # a group's digest -> its types in its 18S' sorted order, or a Future of them while typed
+
+    @staticmethod
+    def key(counts):
+        """A group's digest (counts: {18S: copies} in the 18S' sorted order)."""
+        h = hashlib.blake2b("\n".join(counts).encode(), digest_size=20)
+        h.update(array.array("q", counts.values()).tobytes())
+        return h.digest()
+
+
+def species_types(parts, threads=1, log=None, what="species", typings=None):
     """{species: [its records' 18S]} -> {species: types_of's}, the species with more than one distinct 18S typed by a
     pool of `threads` processes, the largest first (since 2026-11-12: one after another, on one core). log: the
-    species whose typing took SLOW_TYPES seconds or more (since 2026-11-13: one took hours, unnamed); what: what the
-    keys are, in its words (screen.representatives': a genome's)."""
+    species whose typing took SLOW_TYPES seconds or more (since 2026-11-13: one took hours, unnamed), and how many
+    another check typed; what: what the keys are, in its words (screen.representatives': a genome's); typings: a
+    Typings of checks run beside this one (since 2026-12-09), a group they type alike typed once."""
     out, many, counts = {}, [], {}
     for sp, seqs in parts.items():
         c = collections.Counter(seqs)
         if len(c) > 1:
             many.append(sp)
-            counts[sp] = c  # each distinct 18S once with its count (since 2026-11-13: every copy) to the workers
+            # each distinct 18S once with its count (since 2026-11-13: every copy) to the workers, sorted (since
+            # 2026-12-09: the order its types come back in, its group's digest)
+            counts[sp] = collections.Counter(dict(sorted(c.items())))
         else:
             out[sp] = {seqs[0]: 1} if seqs else {}
     many.sort(key=lambda sp: -len(parts[sp]))
-    if threads > 1 and len(many) > 1:
-        with util.process_pool(min(threads, len(many))) as pool:
-            got = list(pool.map(timed_types, [counts[sp] for sp in many]))
-    else:
-        got = [timed_types(counts[sp]) for sp in many]
-    for sp, (types, took) in zip(many, got):
-        out[sp] = types
+    mine, theirs, keys = many, [], {}
+    if typings is not None:
+        keys = {sp: Typings.key(counts[sp]) for sp in many}
+        mine = []
+        with typings.lock:
+            for sp in many:
+                got = typings.known.get(keys[sp])
+                if got is None:
+                    typings.known[keys[sp]] = concurrent.futures.Future()
+                    mine.append(sp)
+                else:
+                    theirs.append((sp, got))
+
+    def typed(sp, types, took):
+        out[sp] = dict(zip(counts[sp], types))
+        if keys:
+            waited, typings.known[keys[sp]] = typings.known[keys[sp]], types
+            waited.set_result(types)
         if log and took >= SLOW_TYPES:
             log(f"  rRNA 99% types of {what} {sp}: {len(parts[sp]):,} 18S, {len(types):,} distinct, "
-                f"{len(set(types.values())):,} types: took {util.duration(took)}")
+                f"{len(set(types)):,} types: took {util.duration(took)}")
+    try:
+        if threads > 1 and len(mine) > 1:
+            with util.process_pool(min(threads, len(mine))) as pool:
+                jobs = {pool.submit(timed_types, counts[sp]): sp for sp in mine}  # the largest first
+                for job in concurrent.futures.as_completed(jobs):
+                    typed(jobs[job], *job.result())
+        else:
+            for sp in mine:
+                typed(sp, *timed_types(counts[sp]))
+    except BaseException as e:
+        for sp in mine:  # the checks waiting for these told
+            waited = typings.known[keys[sp]] if keys else None
+            if isinstance(waited, concurrent.futures.Future) and not waited.done():
+                waited.set_exception(e)
+        raise
+    for sp, got in theirs:  # each typed by another check, or by this one before (a group of the same 18S)
+        out[sp] = dict(zip(counts[sp], got.result() if isinstance(got, concurrent.futures.Future) else got))
+    if log and theirs:
+        log(f"  rRNA 99% types of {len(theirs):,} of {len(many):,} {what} groups ("
+            f"{sum(len(parts[sp]) for sp, _g in theirs):,} 18S): as another check typed them")
     return out
 
 
@@ -1319,7 +1417,7 @@ def verdict(sp, found, own, clades, ncbi, cache):
     return "-", shared
 
 
-def own_species(records, ncbi, vsearch, threads=1, searcher=None, log=None):
+def own_species(records, ncbi, vsearch, threads=1, searcher=None, log=None, typings=None):
     """The own-species check (module docstring) -> {record: (t, f or -, the other clade's species its 18S is shared
     with or None)}: each genome's 18S types against the 18S of every other genome and source (vsearch
     --usearch_global at 80%, the first 32 hits, of each species the best: until 2026-11-10 every hit, a species of
@@ -1334,7 +1432,12 @@ def own_species(records, ncbi, vsearch, threads=1, searcher=None, log=None):
     (since 2026-11-10; until then the span alone: of EUKARYOME's 445 species-labelled 18S with introns 72% were
     their family's by the span, 87% by the exons, 88% by the two; the span too, as the bases between barrnap's
     pieces are 18S where an assembly gap parted them). searcher: a screen.Searcher (finish's: the searches kept and
-    shared with other nodes; since 2026-11-13), else one of this function's own; log: each step's time."""
+    shared with other nodes; since 2026-11-13), else one of this function's own; log: each step's time; typings: a
+    Typings shared with the checks run beside this one (finish's; since 2026-12-09).
+
+    The genomes' check and the published reads' need none of each other's verdicts (the published reads' search the
+    genomes' 18S, not their verdicts) and run at once (since 2026-12-09): until then one after another, the
+    published reads' search (45 minutes in the 2026-11-17 build) and suspects waiting for the genomes' (40 and 2.5)."""
     from . import screen  # noqa: PLC0415
     if not vsearch or not records:
         return {}
@@ -1352,7 +1455,7 @@ def own_species(records, ncbi, vsearch, threads=1, searcher=None, log=None):
     owner = {name: screen.genome_of(name, row) for name, _s, row in records}
     group = {name: (row["source"], screen.genome_of(name, row)) for name, _s, row in records}
     said(f"{len(ssu):,} 18S prepared")
-    reps = screen.representatives({n: s for n, s in ssu.items() if s}, group, threads, log)
+    reps = screen.representatives({n: s for n, s in ssu.items() if s}, group, threads, log, typings)
     genome_reps = {k for k in reps if group[k][0] == "genome"}
     published_reps = {k for k in reps if group[k][0] != "genome"}
     said(f"{len(ssu):,} 18S, {len(genome_reps):,} genomes' and {len(published_reps):,} published 99% types")
@@ -1402,12 +1505,15 @@ def own_species(records, ncbi, vsearch, threads=1, searcher=None, log=None):
         said(f"{phase}' verdicts")
         return verdicts
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(2, "own") as phases:
         searcher = searcher or screen.Searcher(vsearch, threads, tmp, log=log)
         # a published read's against the genomes' alone: a clade only other reads hold does not tell that the
-        # read's own clade holds the 18S far from it
-        got = {**check("genomes", genome_reps, reps, searcher), **check("published", published_reps, genome_reps,
-                                                                         searcher)}
+        # read's own clade holds the 18S far from it. The two at once, each its own searches (own_genomes,
+        # own_published), the clades' cache shared (each entry one taxon's ranks or group, set once)
+        both = [phases.submit(check, "genomes", genome_reps, reps, searcher),
+                phases.submit(check, "published", published_reps, genome_reps, searcher)]
+        concurrent.futures.wait(both)  # both ended: one's failure raised below
+        got = {**both[0].result(), **both[1].result()}
     for rep, result in got.items():
         for member in reps[rep]:
             out[member] = result
@@ -1473,8 +1579,13 @@ def finish(records, ncbi, vsearch=None, threads=1, log=None, ssu_models=None, se
     for name, seq, row in records:
         if ncbi is None or ncbi.rank.get(int(row["species_taxid"])) == "species":
             by_species[row["species_taxid"]].append((name, ssu_part(seq, row)))
+    # a group of 18S two checks type alike (a species of one genome, its genome's own-species and screen groups:
+    # often, the 18S the same) typed once (since 2026-12-09)
+    typings = Typings()
+
     def types():
-        typed = species_types({sp: [p for _n, p in items] for sp, items in by_species.items()}, threads, log)
+        typed = species_types({sp: [p for _n, p in items] for sp, items in by_species.items()}, threads, log,
+                              typings=typings)
         return {name: typed[sp][part] for sp, items in by_species.items() for name, part in items}
     from . import screen as screen_mod  # noqa: PLC0415
     # the four checks need none of each other's results, and read the records alone: at once (since 2026-11-15;
@@ -1487,9 +1598,9 @@ def finish(records, ncbi, vsearch=None, threads=1, log=None, ssu_models=None, se
         parts = {"types": checks.submit(timed_part, f"99% types of {len(by_species):,} species' {len(records):,} "
                                         "records", types),
                  "own": checks.submit(timed_part, "own-species check",
-                                      lambda: own_species(records, ncbi, vsearch, threads, searcher, log)),
-                 "screen": checks.submit(timed_part, "part screen",
-                                         lambda: screen_mod.screen(records, ncbi, vsearch, threads, searcher, log))}
+                                      lambda: own_species(records, ncbi, vsearch, threads, searcher, log, typings)),
+                 "screen": checks.submit(timed_part, "part screen", lambda: screen_mod.screen(
+                     records, ncbi, vsearch, threads, searcher, log, typings))}
         if ssu_models:
             parts["models"] = checks.submit(timed_part, "SSU models (cmsearch)", lambda: ssu_models(
                 {name: ssu_part(seq, row) for name, seq, row in records}))

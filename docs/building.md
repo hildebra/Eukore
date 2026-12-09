@@ -273,10 +273,22 @@ every type at once: an assembly's thousands of rDNA copies with 1-2% errors, eac
 Since 2026-11-13 each genome's copies are typed for the own-species check and the screen (one search per 99% type)
 by the same pool, each distinct copy sent once with its count; until then one genome after another in the main
 process, over an hour for the 4.6 million records of all eukaryotes, again for each of the screen's four parts.
+Since 2026-12-09 the 8-mers are tested against 64 types at once as sets of bits (numpy), not pair by pair on
+Python's counts, the types the same: a synthetic array of 10,000 copies is typed in 20 seconds instead of 168 (14
+instead of 279 where each copy is its own type), in a fifth of the memory, one of 30,386 copies (24,716 distinct,
+13,921 types) in 73 seconds. Until then one genome's error-rich rDNA array (24,611 distinct copies, 16,148 types)
+held one core for 16-26 minutes in the 2026-11-17 build, typed by its species, by its own-species check and by the
+screen, each check's searches waiting for it. Since then too a group that two checks type alike
+(the same 18S, each as often) is typed once, the second check waiting for the first's types (`rRNA 99% types of N
+of M genome groups (...): as another check typed them`): a species of one genome is its screen's 18S group. The
+largest groups are not: the species' 18S keep their introns, the own-species check's are the exons' first 2,500
+bases of each source apart, the screen's the 18S region (that genome's three groups differed by a few copies).
 
 **The rRNA checks' searches kept and shared** (since 2026-11-13). The own-species check searches the genomes' 18S
-against every 18S, then the published reads' against the genomes'; the part screen searches each of four parts
-against itself. Each such search is kept in `WORK/qc/rrna_<phase>/` (`own_genomes`, `own_published`,
+against every 18S and the published reads' against the genomes' (since 2026-12-09 both at once, with their follow-up
+searches: the published reads' need the genomes' 18S, not their verdicts; until then one after the other, the
+published reads' 45 minutes waiting for the genomes' 40 in the 2026-11-17 build); the part screen searches each of
+four parts against itself. Each such search is kept in `WORK/qc/rrna_<phase>/` (`own_genomes`, `own_published`,
 `screen_18S`, ...), its queries in parts against one database, so a package stage run again on the same records
 reads them. A search is split into 3 parts for each node searching it, the final job's and its `QC_TASKS` helpers'
 (`--qc_tasks`, which `tools/eukore.sh final` passes; 8 helpers assumed where only `--qc_helpers` is given), each

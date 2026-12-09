@@ -2,12 +2,14 @@
 """Tests of the package stage's single-node steps spread out (since 2026-11-12): the published reads' annotation in
 fixed batches every run on the WORK shares by claims (eukore_build.annotate_published: an array's tasks, then the
 final job), its done batches a line each in one file a process; the 18S types of each species by a pool of
-processes (rrna.species_types), the pairs the q-gram lemma rules out not aligned (rrna.may_reach), the types the same.
+processes (rrna.species_types), the pairs the q-gram lemma rules out not aligned (rrna.types_of's two filters), the
+types the same.
 
     python3 -m unittest discover -s tests -t tests
 """
 
 import collections
+import concurrent.futures
 import os
 import random
 import sys
@@ -20,6 +22,8 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+import numpy as np  # noqa: E402
+
 import eukore_build  # noqa: E402
 from eukore import rrna  # noqa: E402
 import fixtures as fx  # noqa: E402
@@ -62,16 +66,51 @@ class TypesTest(unittest.TestCase):
                 s = mutate(b, rng.choice([0, 0.003, 0.008, 0.01, 0.012, 0.02, 0.03]), rng)
                 self.seqs.append(s[rng.randint(0, 30):] if rng.random() < 0.2 else s)
 
-    def test_the_filter_never_rules_out_a_pair_that_reaches_it(self):
-        got = collections.Counter()
-        for a in self.seqs[:40]:
-            for b in self.seqs[:40]:
-                same = rrna.identity(a, b) >= rrna.SAME_TYPE
-                may = rrna.may_reach(a, rrna.grams(a), b, rrna.grams(b), rrna.SAME_TYPE)
-                self.assertTrue(may or not same, (a, b))
-                got[(same, may)] += 1
-        self.assertGreater(got[(False, False)], got[(False, True)])  # it rules out most pairs of other types
+    def test_the_filters_never_rule_out_a_pair_that_reaches_it(self):
+        # each pair typed alone, the first the type: the second its type's exactly where identity says so
+        aligned, real = [], rrna.identity
+
+        def counted(a, b):
+            aligned.append((a, b))
+            return real(a, b)
+        same = {(a, b): real(b, a) >= rrna.SAME_TYPE for a in self.seqs[:40] for b in self.seqs[:40] if a != b}
+        with mock.patch.object(rrna, "identity", counted):
+            for (a, b), reaches in same.items():
+                self.assertEqual(rrna.types_of({a: 2, b: 1})[b] == 1, reaches, (a, b))
+        # most pairs of other types ruled out before they are aligned
+        others = sum(1 for reaches in same.values() if not reaches)
+        self.assertLess(sum(1 for b, a in aligned if not same[(a, b)]), others / 4)
         self.assertEqual([rrna.max_edits(m, 0.99) for m in (50, 99, 100, 101, 1800)], [0, 0, 1, 1, 18])
+        # the second filter's sets: a q-gram held three times (two further copies) and those holding another base
+        # apart; the bits counted alike without numpy 2's bitwise_count
+        bits, more, copies, other = rrna.gram_set("ACGTACGTACGT" + "N" + "ACGTACGT")
+        self.assertEqual((int(rrna._popcount(bits)), more.tolist(), copies.tolist(), other), (4, [0x1B1B], [2], 8))
+        rows = np.random.default_rng(3).integers(0, 2 ** 63, (5, 1024), dtype=np.uint64)
+        self.assertEqual(rrna._popcount(rows).tolist(), rrna._byte_bits(rows).tolist())
+        with mock.patch.object(rrna, "_popcount", rrna._byte_bits):
+            self.assertEqual(rrna.types_of(self.seqs), types_before(self.seqs))
+
+    def test_the_same_types_on_random_inputs(self):
+        # since 2026-12-09 the second filter against many types at once, TYPE_CHUNK at a time: near-identical copies,
+        # ties (as many copies, as long), copies cut short, Ns and lower case, empty and very short sequences, the
+        # first match beyond the first chunk; typed as with every pair aligned
+        for seed in range(4):
+            rng = random.Random(seed)
+            base = "".join(rng.choice("ACGT") for _ in range(rng.randint(150, 400)))
+            seqs = []
+            for _ in range(70):
+                s = mutate(base, rng.choice([0, 0.004, 0.007, 0.01, 0.013, 0.02]), rng)
+                if rng.random() < 0.2:
+                    s = s[rng.randint(0, 40):] if rng.random() < 0.5 else s[:len(s) - rng.randint(1, 40)]
+                if rng.random() < 0.05:
+                    s = s.lower()
+                if rng.random() < 0.05:
+                    s = s[:30] + "N" * rng.randint(1, 5) + s[35:]
+                seqs += [s] * rng.choice([1, 1, 1, 2, 3])
+            seqs += ["", "ACG", "ACGTACG", base[:12], base[:12]]
+            for chunk in (rrna.TYPE_CHUNK, 2):
+                with mock.patch.object(rrna, "TYPE_CHUNK", chunk):
+                    self.assertEqual(rrna.types_of(seqs), types_before(seqs), (seed, chunk))
 
     def test_the_types_are_the_same(self):
         self.assertEqual(rrna.types_of(self.seqs), types_before(self.seqs))
@@ -80,7 +119,7 @@ class TypesTest(unittest.TestCase):
 
     def test_the_first_filter_against_every_type_at_once(self):
         # since 2026-11-12 (later): the 4-gram lemma against every type at once (short_grams) rules a pair out before
-        # may_reach and identity; an assembly's error-rich copies (each its own type), Ns, lower case and fragments
+        # the 8-gram filter and identity; an assembly's error-rich copies (each its own type), Ns, lower case and fragments
         # typed as every pair aligned
         rng = random.Random(11)
         base = "".join(rng.choice("ACGT") for _ in range(500))
@@ -101,6 +140,35 @@ class TypesTest(unittest.TestCase):
         self.assertEqual(one, rrna.species_types(parts, 3))
         self.assertEqual(one[1], types_before(self.seqs[:50]))
         self.assertEqual(one[4], {self.seqs[1]: 1})
+        # since 2026-12-09 checks run at once type a group of the same 18S (each as often) once, whatever its order:
+        # the screen's genome as its species, a group of two checks typed by the first, the other waiting
+        typed, real = [], rrna.timed_types
+
+        def counted(counts):
+            typed.append(sum(counts.values()))
+            return real(counts)
+        genomes = {"g1": list(reversed(self.seqs[:50])), "g2": self.seqs[50:] + [self.seqs[0]], "g3": self.seqs[:50]}
+        shared = rrna.Typings()
+        said = []
+        with mock.patch.object(rrna, "timed_types", counted):
+            self.assertEqual(rrna.species_types(parts, 1, typings=shared), one)
+            self.assertEqual(rrna.species_types(genomes, 1, said.append, "genome", shared),
+                             rrna.species_types(genomes, 1))
+        self.assertEqual(typed[:3], [50, 50, 51])  # g1 and g3 as species 1: g2 alone typed again
+        self.assertEqual(said, ["  rRNA 99% types of 2 of 3 genome groups (100 18S): as another check typed them"])
+        # a check whose typing fails: the check waiting for its group told, not left waiting
+        started, failing = threading.Event(), rrna.Typings()
+
+        def fails(counts):
+            started.set()
+            time.sleep(0.2)
+            raise OSError("no memory")
+        with mock.patch.object(rrna, "timed_types", fails), concurrent.futures.ThreadPoolExecutor(1) as other:
+            first = other.submit(rrna.species_types, {1: self.seqs[:50]}, 1, None, "species", failing)
+            self.assertTrue(started.wait(10))
+            with self.assertRaisesRegex(OSError, "no memory"):
+                rrna.species_types({"g": self.seqs[:50]}, 1, None, "genome", failing)
+            self.assertRaises(OSError, first.result)
 
 
 BARRNAP = """#!/bin/sh

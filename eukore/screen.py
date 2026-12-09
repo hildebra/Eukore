@@ -117,7 +117,9 @@ class Searcher:
     helper nodes too where it has HELPED parts or more: a rerun on the same records (and nodes) reads them. many(): the
     small searches that follow up on it (a clade's records each), several at once here, each with a share of the
     threads (until then one after another, each with them all, the parent writing and reading their files on one
-    core). log: each search's time, and each part's searched here."""
+    core). log: each search's time, and each part's searched here. Searches run at once from several threads (the
+    screen's parts, the own-species check's two phases): each keeps its own <folder>_<phase>, its inputs in a folder of
+    its own (qc.searched_loci's, util.vsearch_global's)."""
 
     def __init__(self, vsearch, threads=1, tmp=None, folder=None, helpers=None, progress=None, log=None, nodes=1):
         self.vsearch, self.threads, self.tmp, self.folder = vsearch, max(1, threads), tmp, folder
@@ -240,7 +242,7 @@ def genome_of(name, row):
     return assembly_of(acc)
 
 
-def representatives(seqs, owner, threads=1, log=None):
+def representatives(seqs, owner, threads=1, log=None, typings=None):
     """Each owner's sequences ({name: sequence}; owner: {name: its genome}) in 99% types (rrna.types_of) -> {the type's
     representative: [the names of its type]}, the representative the name of its longest sequence, of several the
     first (since 2026-11-10; until then the type's first name whatever its length: a copy cut at a contig's end, of
@@ -250,12 +252,13 @@ def representatives(seqs, owner, threads=1, log=None):
     were then dropped as the genome's own, and the screen and the own-species check found nothing. The owners
     typed by a pool of `threads` processes (rrna.species_types; since 2026-11-13: one after another in this process,
     over an hour for the 4.6 million records of all eukaryotes, again for each part of the screen); log: an owner whose
-    typing took a minute or more."""
+    typing took a minute or more; typings: rrna.Typings shared with the checks run beside (since 2026-12-09)."""
     from .rrna import species_types  # noqa: PLC0415 (rrna imports this module's users)
     by_owner = collections.defaultdict(list)
     for name in sorted(seqs):
         by_owner[owner[name]].append(name)
-    typed = species_types({o: [seqs[k] for k in names] for o, names in by_owner.items()}, threads, log, "genome")
+    typed = species_types({o: [seqs[k] for k in names] for o, names in by_owner.items()}, threads, log, "genome",
+                          typings)
     out = {}
     for o, names in by_owner.items():
         types = typed[o]
@@ -269,11 +272,12 @@ def representatives(seqs, owner, threads=1, log=None):
     return out
 
 
-def screen(records, ncbi, vsearch, threads=1, searcher=None, log=None):
+def screen(records, ncbi, vsearch, threads=1, searcher=None, log=None, typings=None):
     """records [(name, sequence, row)] (row: regions_list, accession, taxid or species_taxid) -> ({name: screen text},
     counts). A genome's copies of a part are screened as one per 99% type (representatives), its verdict theirs.
     searcher: a Searcher (rrna.finish's: kept and shared searches; since 2026-11-13), else one of this function's
-    own; log: each part's steps and times.
+    own; log: each part's steps and times; typings: rrna.Typings shared with the checks run beside (rrna.finish's;
+    since 2026-12-09: a genome's 18S as its species' or its own-species group typed once).
 
     The four parts need none of each other's results and are screened at once (since 2026-11-17), each one's typing
     with its share of the threads, their flags joined in PARTS' order as before. Until then one after another, each
@@ -293,7 +297,7 @@ def screen(records, ncbi, vsearch, threads=1, searcher=None, log=None):
         # the typing's workers shared among the parts (two at least, where there are threads for them: a part's
         # largest genome takes one core for as long as it takes, the others' are done in seconds)
         workers = max(min(2, searcher.threads), searcher.threads // len(PARTS))
-        reps = representatives(every, genome, workers, log)
+        reps = representatives(every, genome, workers, log, typings)
         seqs = {k: every[k] for k in reps}
         if log:
             log(f"  rRNA screen {part}: {len(every):,} parts, {len(seqs):,} 99% types: took "

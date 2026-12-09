@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -223,13 +224,26 @@ class ChecksTest(unittest.TestCase):
                    tf.genome(3, tf.LACTIS, tf.mutate(yeast, 0.03, rng))]
         records += [tf.read(f"EUK_a{i}", tf.AGARIC, tf.mutate(agaric, 0.002, rng)) for i in range(12)]
         records += [tf.read("EUK_b", tf.AGARIC2, tf.mutate(agaric, 0.02, rng))]
+        # a genome of three copies, its species' only one: its species', own-species and screen groups alike
+        tremella = tf.mutate(yeast, 0.12, rng)
+        records += [(f"GCA_100000004.1_18S_{i}", tf.mutate(tremella, 0.003, rng),
+                     dict(kind="18S", source="genome", accession="GCA_100000004.1", taxid=tf.TREMELLA,
+                          species_taxid=tf.TREMELLA, regions_list=None)) for i in (1, 2, 3)]
         with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(screen, SEARCH_MIN_PART=3, HELPED=1000):
             ncbi, vsearch = tf.taxonomy(tmp), fx.vsearch(tmp)
             before = rrna.own_species(records, ncbi, vsearch)
             said = []
             searcher = screen.Searcher(vsearch, 2, tmp, folder=os.path.join(tmp, "WORK", "qc", "rrna"),
                                        log=said.append)
-            self.assertEqual(rrna.own_species(records, ncbi, vsearch, 2, searcher, said.append), before)
+            # since 2026-12-09 the genomes' and the published reads' checks at once: their searches under way together
+            together, one = threading.Barrier(2, timeout=60), searcher.one
+
+            def both_at_once(phase, *args):
+                if phase.startswith("own_"):
+                    together.wait()
+                return one(phase, *args)
+            with mock.patch.object(searcher, "one", both_at_once):
+                self.assertEqual(rrna.own_species(records, ncbi, vsearch, 2, searcher, said.append), before)
             self.assertEqual(before["GCA_100000001.1_18S_1"], ("f", tf.AGARIC))
             self.assertTrue(any("own_genomes" in s for s in said) and any("suspects" in s for s in said))
             kept = os.listdir(os.path.join(tmp, "WORK", "qc"))
@@ -239,6 +253,11 @@ class ChecksTest(unittest.TestCase):
             # finish with the searches kept, and again with them read
             rows = [(n, s, dict(r, lsu_complete=False)) for n, s, r in records]
             one = rrna.finish(rows, ncbi, vsearch, 2, log=said.append)
+            # the three-copy genome typed once of three times (since 2026-12-09); the records as with each check
+            # typing its own
+            self.assertEqual(sum(s.endswith("as another check typed them") for s in said), 2, said)
+            with mock.patch.object(rrna.Typings, "key", staticmethod(lambda counts: object())):
+                self.assertEqual(rrna.finish(rows, ncbi, vsearch, 2), one)
             searches = {"folder": os.path.join(tmp, "WORK", "qc", "rrna2"), "helpers": None}
             self.assertEqual(rrna.finish(rows, ncbi, vsearch, 2, log=said.append, searches=searches, tmp=tmp), one)
             shutil.rmtree(os.path.join(tmp, "WORK", "qc", "rrna"), ignore_errors=True)
