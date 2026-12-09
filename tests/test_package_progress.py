@@ -72,7 +72,8 @@ class CheckProgressTest(unittest.TestCase):
                 return util.Progress(what, weights, said.append, every=0, unit="")
             got = qc.check(copies, species, ncbi, vsearch, 1, progress=progress)
             self.assertEqual(got, qc.check(copies, species, ncbi, vsearch, 1))
-            self.assertEqual(made, [[9, 4]])  # each locus by its copies squared
+            # each locus by its bases squared (since 2026-12-09: qc.weight; until then its copies squared)
+            self.assertEqual(made, [[(3 * len(gene)) ** 2, (2 * len(other)) ** 2]])
             self.assertEqual(len(said), 2)
             self.assertRegex(said[-1], r"^  2/2 loci searched \(vsearch\) \(0 failed\), 0 left; took \d+s$")
             # no vsearch: no progress made
@@ -214,6 +215,29 @@ class SearchesTest(unittest.TestCase):
         self.assertFalse(qc.can_search_too(qc.MapParams(150)))
         self.assertFalse(qc.can_search_too(qc.UchimeParams()))
         self.assertTrue(qc.can_search_too(qc.DEFAULT))
+        # since 2026-12-09: held twice its time here, at the pace of this node's own searches ([seconds, weight]), at
+        # least STRAGGLER_MIN (until then twice this node's longest search, whatever the held one's weight) ...
+        self.assertEqual(qc.straggler_after(10 ** 9, [0.0, 0]), qc.STRAGGLER_MIN)  # none searched here yet
+        self.assertEqual(qc.straggler_after(10 ** 6, [600.0, 10 ** 5]), 2 * 6000)
+        self.assertEqual(qc.straggler_after(10 ** 3, [600.0, 10 ** 5]), qc.STRAGGLER_MIN)
+        # ... and the search here ends once the holder's hits are there, not at its own end
+        base = qc.search_base(*todo[1][:2])
+        hits = qc.search_files(self.folder, base)[2]
+        slow = fx.tool(self.tmp.name, "slow", "#!/bin/sh\nexec sleep 60\n")
+
+        def holder():
+            time.sleep(0.3)
+            with gzip.open(hits, "wt") as fh:
+                fh.write("A\tB\t99.0\n")
+        t = threading.Thread(target=holder)
+        os.remove(hits)
+        began = time.time()
+        t.start()
+        with mock.patch.object(qc, "STOP_POLL", 0.05):
+            self.assertTrue(qc.search_too(self.folder, base, slow, 1, todo[1][1:]))
+        t.join()
+        self.assertLess(time.time() - began, 30)
+        self.assertEqual(qc.read_hits(self.folder, base), [("A", "B", 99.0)])  # the holder's, not overwritten
 
     def test_the_build_starts_and_stops_its_helpers(self):
         said = []
@@ -344,10 +368,43 @@ class SearchesTest(unittest.TestCase):
             self.assertEqual(set(locus_of.values()), {"L0"})
             split = qc.check(copies, species, self.ncbi, self.vsearch, 1,
                              searches={"folder": self.folder, "helpers": None, "nodes": 3})
-        self.assertEqual(split, whole)
-        self.assertEqual(len([n for n in os.listdir(self.folder) if n.endswith(".hits.gz")]), 4)
+            self.assertEqual(split, whole)
+            self.assertEqual(len([n for n in os.listdir(self.folder) if n.endswith(".hits.gz")]), 4)
+            # since 2026-12-09 the pass after the searches a locus a task, by a pool where the hits are kept files
+            # (its tasks reading them, sent the species' lineages alone): the same results, the species pairs' too,
+            # one species left out after the searches
+            two = {**copies, **{(a, "L1"): s[30:] for a, s in seqs.items()}}  # two loci: two tasks
+
+            def run(threads, searches=None):
+                found = {}
+                got = qc.check(two, species, self.ncbi, self.vsearch, threads, searches=searches, pairs=found,
+                               drop=lambda _p: {LACTIS})
+                return got, {k: list(v) for k, v in found["identities"].pairs().items()}, found["loci"], \
+                    found["dropped"]
+            alone = run(1)
+            self.assertTrue(alone[1] and alone[3] == {LACTIS})
+            with mock.patch.object(util, "forked_pool", wraps=util.forked_pool) as pool:
+                self.assertEqual(run(2, {"folder": self.folder, "helpers": None, "nodes": 3}), alone)
+            self.assertEqual(pool.call_args.args, (2,))
+        sub = qc.lineages(self.ncbi, {str(YEAST)})  # a taxid as text too: groups.classify reads it as a number
+        self.assertEqual((sub.rank_ids(YEAST), qc.clade_key(sub, str(YEAST))),
+                         (self.ncbi.rank_ids(YEAST), qc.clade_key(self.ncbi, str(YEAST))))
         small, _ = qc.split_todo([("L1", dict(list(seqs.items())[:5]), None)], nodes=3)
         self.assertEqual(small[0][0], "L1")  # a small locus searched whole, its kept search unchanged
+        # since 2026-12-09 a search weighs its queries' bases times its database's, each sequence's up to CHECK_BASES
+        # (qc.weight; until then its queries squared): a part of 10 against 40 before a whole locus of 15, the
+        # heaviest first in todo.tsv (the helpers' order) as here
+        self.assertEqual(qc.weight(parts[0][1], parts[0][2]), qc.bases(parts[0][1]) * qc.bases(seqs))
+        self.assertEqual(qc.weight({"a": "A" * 6000, "b": "A" * 100}), 5100 ** 2)
+        listed, folder = [], os.path.join(self.root, "order")
+
+        def helpers(_n):
+            with open(os.path.join(folder, "todo.tsv")) as fh:
+                listed.extend(line.split(".")[0] for line in fh)
+        fifteen = dict(list(seqs.items())[:15])
+        got = qc.searched_loci([("whole", fifteen, None), parts[0]], self.vsearch, 1, folder, helpers=helpers)
+        self.assertEqual(listed, ["L0_1", "whole"])
+        self.assertEqual(sorted(got), ["L0~1", "whole"])
 
     def test_the_nodes_searching(self):
         # this node and its helpers (--qc_tasks; a guess where only --qc_helpers is given): the rRNA searches' parts

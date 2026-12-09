@@ -219,7 +219,21 @@ again with the same copies reads them rather than searching again. With `QC_TASK
 `SBATCH_QC` for their jobs), the final job writes the loci's inputs there, then submits `QC_TASKS` helper jobs
 (`bash tools/eukore.sh qc`, an array). Every node, the final job's too, then claims one locus at a time, the largest
 first; a killed node's locus is taken over. The final job waits for the others' last loci, then cancels the helpers
-that are still pending. The helpers' searches are exactly the final job's (the same inputs, the same vsearch
+that are still pending. Since 2026-12-09 a search's size is its queries' bases times its database's (each sequence's
+first 5,000, as searched): until then the count of its queries squared, which put a part of RPB1 (5 kb coding
+sequences against the whole locus, 14 minutes on the final node) behind whole loci of short ones (the 2026-11-16
+build began its RPB1 part 29 minutes into the search; in the 2026-11-17 build's the final node sat at 0 cores for 20
+minutes while the helpers ended their last parts). The helpers take the heaviest first too: with the sizes right, the
+parts last taken are the short ones. The time left that the search's progress says follows the same sizes.
+
+**The pass after the searches a locus at a time** (since 2026-12-09). Once a search's parts are done, each locus' hits
+are read and its copies' lengths and own-species verdicts made by a task of its own, `-t` of them at once in a pool of
+processes (each sent the locus' names, lengths and the species' lineages, not the whole taxonomy), the results the
+same. Until then the final job read every part's hits itself, one file after another (899 in the 2026-11-16 build),
+held them all (38 GB more) and went through them on one core: some 20 minutes at 0.3 to 0.4 cores. Where isolate
+twins are dropped (`dropped.twins`), the tasks run twice, the second time without their copies, as the checks were
+made without them before. The choice by lineage reads the genomes whose copy it changes 16 at once (since
+2026-12-09; one after another until then). The helpers' searches are exactly the final job's (the same inputs, the same vsearch
 options), so the package is the same whether helpers ran or not.
 Where a compute node cannot submit jobs, the final job says so and searches alone. You can still help it from the
 login node, `bash tools/eukore.sh qc N`, once its log names the inputs. Outside SLURM, run
@@ -301,7 +315,11 @@ settings (`todo.tsv` names them); a query's hits do not depend on the other quer
 however it is split. A part another node has held longer than twice this node's longest own search (15 minutes at
 least), counted from when this node first saw it held, is searched here too once this node has nothing left, and
 whichever finishes first writes the hits (since 2026-11-14; until 2026-11-15 it never fired: the claim file's time
-is its heartbeat's, renewed every minute). The window screen's and UCHIME's parts are not searched twice. The
+is its heartbeat's, renewed every minute). Since 2026-12-09 the bar is twice the part's own time at this node's pace
+(its size, as the parts are ordered, at the seconds a size this node's own searches took; 15 minutes at least), not
+its longest search whatever the held part's size (a 14-minute RPB1 part set 28 minutes for every part), and the search
+here ends once the holder's hits are there (looked at every 10 seconds): until then it ran to its own end, the node
+waiting for it however soon the holder finished. The window screen's and UCHIME's parts are not searched twice. The
 smaller searches that follow up on suspects (a clade's records each) run several at once
 on the final job's node, each with a share of its threads (until then one after another). The step logs each
 search's time (`rRNA own-species check: ...`, `rRNA screen 18S: ...`, a species whose 99% typing took a minute or

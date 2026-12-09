@@ -20,7 +20,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from eukore import annotation, genomes, labels, metadata, ncbi as ncbi_mod, odb as odb_mod, package, qc  # noqa: E402
-from eukore import sources  # noqa: E402
+from eukore import sources, store  # noqa: E402
 import fixtures as fx  # noqa: E402
 
 YEAST = "GCA_000146045.2"
@@ -682,11 +682,19 @@ class LineageChoiceTest(unittest.TestCase):
             done_genome(work, "P", {"1at2759": mutated(yeast, 9, 2)})
             done_genome(work, "K", {"1at2759": mutated(yeast, 24, 3)})
             done_genome(work, "A", {"1at2759": worm})
+            with open(os.path.join(genomes.done_dir(work, "Y"), "fcs.tsv"), "w") as fh:
+                fh.write("\t".join(genomes.FCS_COLUMNS) + "\n1at2759|c1|1-300\t1\t50\tREVIEW\tanml:worms\t6253\n")
             jobs = {a: dict(accession=a, species_taxid=sp, taxid=sp, why=["ncbi"], others=[], gencode=1)
                     for a, sp in (("Y", 4932), ("P", 27291), ("K", 28985), ("A", 6253))}
             collected = package.collect(ncbi, jobs, [], work, fx.vsearch(tmp), 1)
             rows = {r["accession"]: r for r in collected["copy_rows"]}
             self.assertEqual((rows["Y"]["choice"], rows["Y"]["own_species"]), ("lineage", "t"))
+            self.assertEqual(rows["Y"]["fcs"], "REVIEW:anml:worms:6253")  # read with its alternates (lineage_files)
+            # the genomes packed (store.py): read alike, since 2026-12-09 several at once without the store's lock
+            for a in "YPKA":
+                store.pack(genomes.done_dir(work, a))
+            self.assertEqual(package.collect(ncbi, jobs, [], work, fx.vsearch(tmp), 1)["copy_rows"],
+                             collected["copy_rows"])
             self.assertEqual(collected["cds"][("Y", "1at2759")], mutated(yeast, 3, 1))
             self.assertEqual(collected["swaps"], {"Y": {"1at2759": 1}})
             # the nematode's own copy, the same sequence: its clade cannot tell, the yeast's holds the locus otherwise

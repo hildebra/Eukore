@@ -214,8 +214,9 @@ def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None
     copies but not among them (since 2026-11-09: a Duplicated locus' other copies, package.collect's choice by
     lineage) -> {key: dict(own_species, cross, same_as, length, nearest_id, nearest_depth)} of the copies and extra.
     progress: a function (what, weights) -> util.Progress, the loci's vsearch searches reported by it (since
-    2026-11-11: hours of them said nothing), each locus weighing its copies squared. searches: dict(folder, helpers)
-    (searched_loci; since 2026-11-11): each locus' search kept in the folder, shared with other nodes. pairs (since
+    2026-11-11: hours of them said nothing), each locus by its weight() (until 2026-12-09 its copies squared).
+    searches: dict(folder, helpers) (searched_loci; since 2026-11-11): each locus' search kept in the folder, shared
+    with other nodes. pairs (since
     2026-11-28): a dict, given, filled with the species pairs' identities (`identities`: species_pairs.Identities of
     the copies' hits) and each species' loci (`loci`: {species: set of loci}; species_pairs.py's table). drop (since
     2026-12-09; with pairs): a function of the filled pairs -> species taxids left out (dropped.twins): their copies are
@@ -239,10 +240,9 @@ def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None
     def key_of(name, locus):
         acc, _hash, k = name.partition("#")
         return (acc, locus, int(k)) if k else (acc, locus)
-
-    def species(name):
-        return species_of[name.partition("#")[0]]
-    hits_of = collections.defaultdict(dict)  # locus -> {query name: [(identity, target)]}, other species
+    # each locus' hits: its searches' [(query, target, identity %)], or its kept parts' files [(folder, base)], read
+    # by the locus' own task (check_locus)
+    sources = {}
     if vsearch:
         todo = [(locus, {**seqs, **extra_of.get(locus, {})}, seqs if extra_of.get(locus) else None)
                 for locus, seqs in by_locus.items() if len({species_of[a] for a in seqs}) >= 2]
@@ -251,74 +251,75 @@ def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None
             parts, locus_of = split_todo(todo, searches.get("nodes", 1))
             got = searched_loci(parts, vsearch, threads, searches["folder"], searches.get("helpers"), progress,
                                 scratch=searches.get("scratch"), log=searches.get("log"),
-                                prune=searches.get("prune", True))
-            found = collections.defaultdict(list)
-            for part, hits in got.items():
-                found[locus_of[part]] += hits
+                                prune=searches.get("prune", True), read=False)
+            for part, base in got.items():
+                sources.setdefault(locus_of[part], []).append((searches["folder"], base))
         else:
-            found = {}
-            shown = progress(SEARCHED, [weight(q) for _l, q, _d in todo]) if progress and todo else None
+            shown = progress(SEARCHED, [weight(q, d) for _l, q, d in todo]) if progress and todo else None
             for locus, queries, db in todo:
-                found[locus] = util.vsearch_global(vsearch, queries, queries if db is None else db, MIN_ID, threads,
-                                                   *SEARCH_LIMITS, list(SEARCH_OPTIONS))
+                sources[locus] = util.vsearch_global(vsearch, queries, queries if db is None else db, MIN_ID,
+                                                     threads, *SEARCH_LIMITS, list(SEARCH_OPTIONS))
                 if shown:
-                    shown.step(weight(queries))
-        for locus, hits in found.items():
-            for q, t, ident in hits:
-                if species(q) != species(t):
-                    hits_of[locus].setdefault(q, []).append((ident, t))
-    if pairs is not None:  # the species pairs' identities and loci (since 2026-11-28: species_pairs.py)
-        from . import species_pairs  # noqa: PLC0415
-        pairs["identities"] = species_pairs.from_check(hits_of, species_of)
-        loci = collections.defaultdict(set)
-        for locus, seqs in by_locus.items():
-            for acc in seqs:
-                loci[int(species_of[acc])].add(locus)
-        pairs["loci"] = dict(loci)
-        # species dropped on their pairs (since 2026-12-09: dropped.twins, the isolate twins), after the searches: their
-        # copies left out of the lengths, the verdicts and the pairs, as if never searched (a search's hits among the
-        # others are the same)
-        gone = {int(s) for s in drop(pairs)} if drop else set()
-        pairs["dropped"] = gone
-        if gone:
-            def kept(name):
-                return int(species(name)) not in gone
-            for table in (by_locus, extra_of):
-                for locus in list(table):
-                    table[locus] = {n: s for n, s in table[locus].items() if kept(n)}
-            for locus in list(hits_of):
-                found = {q: [(i, t) for i, t in hits if kept(t)] for q, hits in hits_of[locus].items() if kept(q)}
-                hits_of[locus] = {q: hits for q, hits in found.items() if hits}
-            for k in [k for k in out if int(species_of[k[0]]) in gone]:
-                del out[k]
-            pairs["identities"] = species_pairs.from_check(hits_of, species_of)
-            pairs["loci"] = {sp: lo for sp, lo in pairs["loci"].items() if sp not in gone}
-    for locus, seqs in by_locus.items():  # lengths: against the copy's relatives', else the locus'
-        values = sorted(lengths[(a, locus)] for a in seqs)
-        middle = values[len(values) // 2] if len(values) >= LOCUS_MIN else None
-        for name in list(seqs) + list(extra_of.get(locus, ())):
-            key, n = key_of(name, locus), lengths[key_of(name, locus)]
-            relatives = sorted(lengths[(t, locus)] for _i, t in hits_of[locus].get(name, ()))
-            if len(relatives) >= LENGTH_RELATIVES:
-                ref, (lo, hi) = relatives[len(relatives) // 2], RELATIVE_RANGE
-            elif middle:
-                ref, (lo, hi) = middle, LOCUS_RANGE
-            else:
-                continue
-            out[key]["length"] = "short" if n < lo * ref else "long" if n > hi * ref else "ok"
+                    shown.step(weight(queries, db))
+    # the pass after the searches a locus at a time (since 2026-12-09: check_locus), by a pool of `threads` processes
+    # where the hits are kept files, each task reading its locus' own: until then this process read every part's hits
+    # (the 2026-11-16 build's 899 parts, one after another from the WORK's file system), held them all (38 GB more)
+    # and went through them on one core, the final job at 0.3-0.4 cores for some 20 minutes
+    names_of = {locus: list(itertools.chain(seqs, extra_of.get(locus, ()))) for locus, seqs in by_locus.items()}
+    species = {locus: {n.partition("#")[0]: species_of[n.partition("#")[0]] for n in names}
+               for locus, names in names_of.items()}
+    largest = sorted(by_locus, key=lambda locus: -len(names_of[locus]))  # first: the pool's last tasks short ones
+    with util.forked_pool(min(threads, len(sources)) if searches else 1) as pool:
+        # the taxonomy a pool's task is sent: the species' lineages alone, pickled once (not the whole taxonomy's
+        # millions of taxa: Python 3.14's workers start from a server process, not as forks of this one)
+        taxonomy = ncbi if pool is None else pickle.dumps(
+            lineages(ncbi, {sp for of in species.values() for sp in of.values()}), protocol=pickle.HIGHEST_PROTOCOL)
+
+        def passed(gone, rows=True, held=False):
+            """check_locus of every locus, gone's species left out -> ({locus: its copies' results}, {locus: the
+            hits the species pairs keep} where held)."""
+            def task(locus):
+                def kept(names):
+                    return [n for n in names if not gone or int(species[locus][n.partition("#")[0]]) not in gone]
+                return dict(locus=locus, source=sources.get(locus, ()), files=bool(searches),
+                            names=kept(by_locus[locus]), extra=kept(extra_of.get(locus, ())), species=species[locus],
+                            lengths={n: lengths[key_of(n, locus)] for n in names_of[locus]}, taxonomy=taxonomy,
+                            gone=gone, rows=rows, verdicts=bool(vsearch), pairs=held)
+            rows_of, pairs_of = {}, {}
+            for locus, its_rows, its_pairs in util.ordered(check_locus, map(task, largest), pool=pool):
+                rows_of[locus] = its_rows
+                if its_pairs:
+                    pairs_of[locus] = its_pairs
+            return rows_of, pairs_of
+        if pairs is None:
+            rows_of = passed(set())[0]
+        else:  # the species pairs' identities and loci (since 2026-11-28: species_pairs.py)
+            from . import species_pairs  # noqa: PLC0415
+            loci = collections.defaultdict(set)
+            for locus, seqs in by_locus.items():
+                for acc in seqs:
+                    loci[int(species_of[acc])].add(locus)
+            pairs["loci"] = dict(loci)
+            rows_of, held = passed(set(), rows=not drop, held=True)
+            pairs["identities"] = species_pairs.from_check(held, species_of)
+            # species dropped on their pairs (since 2026-12-09: dropped.twins, the isolate twins), after the
+            # searches: their copies left out of the lengths, the verdicts and the pairs, as if never searched (a
+            # search's hits among the others are the same)
+            gone = {int(s) for s in drop(pairs)} if drop else set()
+            pairs["dropped"] = gone
+            if drop:  # the copies' results without them (a second pass, its tasks reading their hits again)
+                rows_of, held = passed(gone, held=bool(gone))
+            if gone:
+                for k in [k for k in out if int(species_of[k[0]]) in gone]:
+                    del out[k]
+                pairs["identities"] = species_pairs.from_check(held, species_of)
+                pairs["loci"] = {sp: lo for sp, lo in pairs["loci"].items() if sp not in gone}
+    for locus, its_rows in rows_of.items():
+        for name, changed in its_rows.items():
+            out[key_of(name, locus)].update(changed)
     if not vsearch:
         return out
     cache = {}
-    for locus, seqs in by_locus.items():
-        members = families(ncbi, {species_of[a] for a in seqs}, cache)
-        for name, found in hits_of[locus].items():
-            sp = species(name)
-            got = verdict(sp, [(i, species_of[t]) for i, t in found], ncbi, cache, members)
-            row = out[key_of(name, locus)]
-            row["own_species"], row["cross"], row["nearest_id"], row["nearest_depth"] = got
-            same = {species_of[t] for i, t in found if i >= SAME_ID}
-            if same:
-                row["same_as"] = str(lca(ncbi, same | {sp}))
     # a contaminated genome (CROSS_MIN copies or more another clade's, of one partner phylum): its undecided copies
     # shared with that phylum are its contaminant's too
     foreign = collections.Counter((k[0], clade_key(ncbi, r["cross"], cache)) for k, r in out.items()
@@ -327,6 +328,80 @@ def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None
         if r["own_species"] == "-" and r["cross"] and foreign[(k[0], clade_key(ncbi, r["cross"], cache))] >= CROSS_MIN:
             r["own_species"] = "f"
     return out
+
+
+def check_locus(task):
+    """One locus' share of check after its searches (since 2026-12-09 a task of its own, a pool's where the hits are
+    kept files): task dict(locus, source (its hits [(query, target, identity %)], or with files its kept parts
+    [(folder, base)], read here), names (its copies' accessions), extra (its other copies' `accession#k`), species ({accession:
+    species taxid}, the left out's too), lengths ({name: protein length}), taxonomy (ncbi.Ncbi, or lineages()' pickled),
+    gone (species taxids left out: their copies neither queries nor targets), rows (the copies' results wanted),
+    verdicts (own_species and same_as too: vsearch searched), pairs (the hits species_pairs keeps wanted)) -> (locus,
+    {name: the results check changes}, {query: [(identity, target)]} of species_pairs.RECORD_MIN or more, where
+    pairs)."""
+    locus, species_of, gone = task["locus"], task["species"], task["gone"]
+
+    def species(name):
+        return species_of[name.partition("#")[0]]
+    found = {}  # {query: [(identity, target)]}, other species, those left out of neither
+    for hits in (read_hits(*f) for f in task["source"]) if task["files"] else (task["source"],):
+        for q, t, ident in hits:
+            if species(q) != species(t) and (not gone or (int(species(q)) not in gone and int(species(t)) not in gone)):
+                found.setdefault(q, []).append((ident, t))
+    held = None
+    if task["pairs"]:
+        from .species_pairs import RECORD_MIN  # noqa: PLC0415  (its from_check keeps no hit under it)
+        held = {q: kept for q, hits in found.items() if (kept := [(i, t) for i, t in hits if i >= RECORD_MIN])}
+    rows = collections.defaultdict(dict)
+    if not task["rows"]:
+        return locus, {}, held
+    lengths, names = task["lengths"], task["names"]
+    values = sorted(lengths[a] for a in names)  # lengths: against the copy's relatives', else the locus'
+    middle = values[len(values) // 2] if len(values) >= LOCUS_MIN else None
+    for name in itertools.chain(names, task["extra"]):
+        n = lengths[name]
+        relatives = sorted(lengths[t] for _i, t in found.get(name, ()))
+        if len(relatives) >= LENGTH_RELATIVES:
+            ref, (lo, hi) = relatives[len(relatives) // 2], RELATIVE_RANGE
+        elif middle:
+            ref, (lo, hi) = middle, LOCUS_RANGE
+        else:
+            continue
+        rows[name]["length"] = "short" if n < lo * ref else "long" if n > hi * ref else "ok"
+    if task["verdicts"]:
+        ncbi = task["taxonomy"]
+        ncbi = pickle.loads(ncbi) if isinstance(ncbi, bytes) else ncbi
+        cache = {}
+        members = families(ncbi, {species_of[a] for a in names}, cache)
+        for name, hits in found.items():
+            sp = species(name)
+            row = rows[name]
+            row["own_species"], row["cross"], row["nearest_id"], row["nearest_depth"] = verdict(
+                sp, [(i, species_of[t]) for i, t in hits], ncbi, cache, members)
+            same = {species_of[t] for i, t in hits if i >= SAME_ID}
+            if same:
+                row["same_as"] = str(lca(ncbi, same | {sp}))
+    return locus, dict(rows), held
+
+
+def lineages(ncbi, taxids):
+    """The taxonomy of taxids' lineages alone (since 2026-12-09): an ncbi.Ncbi of their taxa's parents and ranks and of
+    the merged taxids among them, all that check_locus asks of one (ancestors, rank_ids, lca, groups.group_of), sent to
+    a pool's tasks in place of the whole taxonomy."""
+    from .ncbi import Ncbi  # noqa: PLC0415
+    sub = Ncbi.__new__(Ncbi)
+    sub.parent, sub.rank, sub.name, sub.merged, sub.gencode, sub.mgcode, sub.pgcode = {}, {}, {}, {}, {}, {}, {}
+    sub.synonyms = collections.defaultdict(list)
+    for taxid in {x for t in taxids for x in (t, int(t))}:  # as given, and as groups.classify reads it
+        if taxid in ncbi.merged:
+            sub.merged[taxid] = ncbi.merged[taxid]
+        for t in ncbi.ancestors(ncbi.merged.get(taxid, taxid)):
+            if t in sub.parent:  # its lineage above is in already
+                break
+            sub.parent[t] = ncbi.parent[t]
+            if t in ncbi.rank:
+                sub.rank[t] = ncbi.rank[t]
+    return sub
 
 
 def cross_summary(rows, ncbi):
@@ -471,9 +546,22 @@ class Shared:
         self.file = f"db.{self.digest}.fna"
 
 
-def weight(queries):
-    """A locus' share of the search's work: its sequences squared."""
-    return len(queries) ** 2
+def bases(seqs):
+    """The bases of sequences {name: sequence} a search compares: each up to CHECK_BASES."""
+    return sum(min(len(s), CHECK_BASES) for s in seqs.values() if s)
+
+
+def weight(queries, db=None):
+    """A search's share of the work: its queries' bases times its database's (db: the queries where None, a Shared
+    one's sequences), each sequence's up to CHECK_BASES: the heaviest searched first (searched_loci, the helpers'
+    todo.tsv), the time left said by it. Since 2026-12-09; until then a search's sequences squared, blind to their
+    lengths and to the database a part shares: a part of RPB1 (5 kb coding sequences, some 5,000 against the locus'
+    whole set) weighed less than a whole locus of 7,000 short ones. The 2026-11-16 build's RPB1_1 began 29 minutes into
+    the BUSCO searches and took 14; in the 2026-11-17 build's, RPB1_2 took 14 minutes and the final node sat at 0
+    cores for 20 minutes while the helpers held their last parts."""
+    db = db.seqs if isinstance(db, Shared) else db
+    own = bases(queries)
+    return own * (own if db is None or db is queries else bases(db))
 
 
 # A locus' search in parts (since 2026-11-15): one task a locus left a node, a helper of few threads among them, with a
@@ -621,10 +709,21 @@ def search_one(folder, base, vsearch, threads, inputs=None, params=DEFAULT, shar
 
 # A locus another node holds while this node has nothing left (since 2026-11-14): the 2026-11 build's final job sat at 0
 # cores for 1 h 27 m waiting for one BUSCO locus a helper held. Once such a locus has been held longer than
-# STRAGGLER_TIMES this node's longest own search (at least STRAGGLER_MIN seconds), this node searches it too, from its
-# own copy of the inputs: whichever finishes first writes the hits (both write the same, each whole then renamed).
+# STRAGGLER_TIMES the time this node would take for it (at least STRAGGLER_MIN seconds), this node searches it too, from
+# its own copy of the inputs: whichever finishes first writes the hits (both write the same, each whole then renamed),
+# and the search here ends as soon as the holder's hits are there (STOP_POLL). The time here is the locus' weight at the
+# pace of this node's own searches (since 2026-12-09; until then twice this node's longest search whatever the held
+# one's size: the 2026-11-17 build's longest, a 14-minute RPB1 part, set 28 minutes for every part, and a search here
+# too, once begun, ran to its end however soon the holder's hits came).
 STRAGGLER_TIMES = 2.0
 STRAGGLER_MIN = 900
+STOP_POLL = 10  # seconds between a search's looks at whether the holder's hits are there (search_too)
+
+
+def straggler_after(w, pace):
+    """Seconds a locus of weight w may be held by another node before this node searches it too: STRAGGLER_TIMES its
+    time here at pace (this node's own searches: [seconds, weight]; none yet: STRAGGLER_MIN alone)."""
+    return max(STRAGGLER_MIN, STRAGGLER_TIMES * w * pace[0] / pace[1] if pace[1] else 0.0)
 
 
 def claim_holder(folder, base):
@@ -647,7 +746,8 @@ def can_search_too(params):
 
 def search_too(folder, base, vsearch, threads, inputs, params=DEFAULT, scratch=None):
     """A locus another node holds searched here as well (STRAGGLER_TIMES), its inputs written into a folder of this
-    node's (scratch, else TMPDIR), its claim left alone -> whether its hits are there now."""
+    node's (scratch, else TMPDIR), its claim left alone, vsearch ended once the holder's hits are there (since
+    2026-12-09) -> whether its hits are there now."""
     hits = search_files(folder, base)[2]
     if os.path.isfile(hits) or not can_search_too(params):
         return os.path.isfile(hits)
@@ -662,8 +762,9 @@ def search_too(folder, base, vsearch, threads, inputs, params=DEFAULT, scratch=N
             _write_fasta(d, db)
         out = os.path.join(local, "hits.tsv")
         ident, accepts, rejects, options = params
-        util.vsearch_files(vsearch, q, d if os.path.isfile(d) else q, out, ident, threads, accepts, rejects, options)
-        if not os.path.isfile(hits):
+        util.vsearch_files(vsearch, q, d if os.path.isfile(d) else q, out, ident, threads, accepts, rejects, options,
+                           stop=lambda: os.path.isfile(hits), poll=STOP_POLL)
+        if not os.path.isfile(hits):  # stopped where the holder's are there
             with open(out, "rb") as src, gzip.open(util.part_of(hits), "wb", compresslevel=3) as dst:
                 shutil.copyfileobj(src, dst)
             os.replace(util.part_of(hits), hits)
@@ -709,25 +810,27 @@ def todo_entry(line):
 
 
 def searched_loci(todo, vsearch, threads, folder, helpers=None, progress=None, poll=SEARCH_POLL, params=DEFAULT,
-                  what=None, scratch=None, log=None, prune=True):
+                  what=None, scratch=None, log=None, prune=True, read=True):
     """The loci's searches todo [(locus, queries, db or None or a Shared one)], kept in folder: those kept read, the
     others searched here and, with helpers (a function of the number of loci to search -> a function that stops the
     helpers, or None), by other nodes too -> {locus: [(query, target, identity %)]}. params: the searches' settings
     (Params; since 2026-11-13, the loci's DEFAULT), written into todo.tsv for the helpers; what: the progress' name
     (default SEARCHED); scratch: a node-local folder for the inputs where no helper searches with this node (since
-    2026-11-13); log: each locus searched here said with its times (searched_line; since 2026-11-13). The folder's
-    files of other searches (an older set of copies) are removed at the end."""
+    2026-11-13); log: each locus searched here said with its times (searched_line; since 2026-11-13); read False
+    (since 2026-12-09; check's, whose tasks read a locus' hits each): -> {locus: its search's name in folder (read_hits'
+    base)}. The folder's files of other searches (an older set of copies) are removed at the end."""
     os.makedirs(folder, exist_ok=True)
     base = {locus: search_base(locus, q, d, params) for locus, q, d in todo}
     inputs = {locus: (q, d) for locus, q, d in todo}
     shared = {locus: d.file if isinstance(d, Shared) else None for locus, _q, d in todo}
-    order = sorted(todo, key=lambda t: -weight(t[1]))
-    shown = progress(what or SEARCHED, [weight(q) for _l, q, _d in order]) if progress and order else None
+    weights = {locus: weight(q, d) for locus, q, d in todo}
+    order = sorted(todo, key=lambda t: -weights[t[0]])  # the heaviest first, here and in the helpers' todo.tsv
+    shown = progress(what or SEARCHED, [weights[locus] for locus, _q, _d in order]) if progress and order else None
     left = []
-    for locus, q, _d in order:
+    for locus, _q, _d in order:
         if os.path.isfile(search_files(folder, base[locus])[2]):
             if shown:
-                shown.step(weight(q), skipped=True)  # kept from an earlier run: out of the time left
+                shown.step(weights[locus], skipped=True)  # kept from an earlier run: out of the time left
         else:
             left.append(locus)
     stop = None
@@ -736,13 +839,13 @@ def searched_loci(todo, vsearch, threads, folder, helpers=None, progress=None, p
             write_inputs(folder, base[locus], *inputs[locus])
         listing = os.path.join(folder, "todo.tsv")
         with open(util.part_of(listing), "w", newline="\n") as fh:
-            fh.writelines(todo_line(base[locus], weight(inputs[locus][0]), params, shared[locus]) for locus in left)
+            fh.writelines(todo_line(base[locus], weights[locus], params, shared[locus]) for locus in left)
         os.replace(util.part_of(listing), listing)
         stop = helpers(len(left))
     # searched here alone: the inputs on the node's disk (scratch: --local_tmp; since 2026-11-13), the WORK's file
     # system given the hits alone
     local = tempfile.mkdtemp(dir=scratch, prefix="search.") if left and not stop and scratch else None
-    longest, again = 0.0, set()  # this node's longest own search; the loci it searched too (STRAGGLER_TIMES)
+    pace, again = [0.0, 0], set()  # this node's own searches' seconds and weight; the loci it searched too
     # when this node first saw each locus held by its node (since 2026-11-15: the claim file's own times are its
     # heartbeat's, touched every minute, so that no claim was ever held 15 minutes and none searched too)
     first_seen = {}
@@ -755,11 +858,11 @@ def searched_loci(todo, vsearch, threads, folder, helpers=None, progress=None, p
                               timing):
                     left.remove(locus)
                     if time.time() - began > 1:  # searched here (not one another node had finished)
-                        longest = max(longest, time.time() - began)
+                        pace[0], pace[1] = pace[0] + time.time() - began, pace[1] + weights[locus]
                     if timing:
                         log(f"  {searched_line(base[locus], timing)}")
                     if shown:
-                        shown.step(weight(inputs[locus][0]))
+                        shown.step(weights[locus])
             if left:  # the others' loci: their hits awaited (a dead node's claim taken over by search_one)
                 now = time.time()
                 holders = {}
@@ -772,12 +875,14 @@ def searched_loci(todo, vsearch, threads, folder, helpers=None, progress=None, p
                         h = (h[0], now - seen[1])
                     holders[locus] = h
                 slow = [locus for locus, h in holders.items() if h and locus not in again and can_search_too(params)
-                        and h[1] > max(STRAGGLER_MIN, STRAGGLER_TIMES * longest)]
+                        and h[1] > straggler_after(weights[locus], pace)]
                 for locus in slow[:1]:  # one at a time, on all this node's threads
                     host, held_for = holders[locus]
                     if log:
-                        log(f"  {base[locus]}: held by {host} for {util.duration(held_for)} (this node's longest "
-                            f"search {util.duration(longest)}): searched here too")
+                        here = f"~{util.duration(weights[locus] * pace[0] / pace[1])} here" if pace[1] else \
+                            "no search here yet"
+                        log(f"  {base[locus]}: held by {host} for {util.duration(held_for)} ({here}): searched here "
+                            "too")
                     again.add(locus)
                     try:
                         done = search_too(folder, base[locus], vsearch, threads, inputs[locus], params, scratch)
@@ -788,7 +893,7 @@ def searched_loci(todo, vsearch, threads, folder, helpers=None, progress=None, p
                     if done:
                         left.remove(locus)
                         if shown:
-                            shown.step(weight(inputs[locus][0]))
+                            shown.step(weights[locus])
                 if shown and left:
                     named = sorted({h[0] for h in holders.values() if h})
                     shown.tick(f"; {len(left):,} searched by other nodes"
@@ -800,7 +905,11 @@ def searched_loci(todo, vsearch, threads, folder, helpers=None, progress=None, p
             stop()
         if local:
             shutil.rmtree(local, ignore_errors=True)
-    found = {locus: read_hits(folder, base[locus], params) for locus, _q, _d in todo}
+    # the hits read util.READ_THREADS files at once (since 2026-12-09; until then one after another from the WORK's
+    # file system)
+    loci = [locus for locus, _q, _d in todo]
+    found = dict(zip(loci, util.threaded(lambda locus: read_hits(folder, base[locus], params), loci))) if read \
+        else {locus: base[locus] for locus in loci}
     keep = set(base.values())
     for path in glob.glob(os.path.join(folder, "*")) + glob.glob(os.path.join(folder, ".*.claim")):
         name = os.path.basename(path).lstrip(".")

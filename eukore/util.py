@@ -736,14 +736,31 @@ def vsearch_global(vsearch, queries, db, ident, threads=1, accepts=32, rejects=2
             return vsearch_hits(fh)
 
 
-def vsearch_files(vsearch, queries, db, out, ident, threads=1, accepts=32, rejects=256, options=(), timed=False):
+def vsearch_files(vsearch, queries, db, out, ident, threads=1, accepts=32, rejects=256, options=(), timed=False,
+                  stop=None, poll=10):
     """vsearch_global's search of FASTA files, its hits (query, target, identity) into the file out; raises OSError
     where vsearch failed (since 2026-11-11 its own: qc.py's searches of files other nodes run). timed (since
     2026-11-13): -> (seconds before the search began: the database read and indexed on one thread, None where vsearch
-    did not say; seconds in all), from vsearch's progress lines (its first "Searching" one)."""
+    did not say; seconds in all), from vsearch's progress lines (its first "Searching" one). stop (since 2026-12-09;
+    not with timed): a function looked at every `poll` seconds while vsearch runs; once it is true vsearch is ended,
+    out left not whole (qc.search_too: the search another node holds, given up once that node's hits are there)."""
     cmd = [vsearch, "--usearch_global", queries, "--db", db, "--id", str(ident), "--iddef", "2", "--maxaccepts",
            str(accepts), "--maxrejects", str(rejects), *options, "--userout", out, "--userfields", "query+target+id",
            "--threads", str(max(1, threads))]
+    if stop is not None:
+        with subprocess.Popen([*cmd, "--quiet"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as run:
+            while True:
+                try:
+                    err = run.communicate(timeout=poll)[1]
+                    break
+                except subprocess.TimeoutExpired:
+                    if stop():
+                        run.kill()
+                        run.wait()
+                        return None
+        if run.returncode != 0 or not os.path.isfile(out):
+            raise OSError(f"vsearch failed (exit {run.returncode}): {err.strip()[-200:]}")
+        return None
     if not timed:
         run = subprocess.run([*cmd, "--quiet"], capture_output=True, text=True, check=False)
         if run.returncode != 0 or not os.path.isfile(out):

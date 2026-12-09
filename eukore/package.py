@@ -351,18 +351,37 @@ def done_alternates(work, accession):
     -> [loci.tsv-like row dicts with alt (int), copy and features [(kind, start, end)]], [] for none."""
     from .genomes import ALTERNATES, done_dir  # noqa: PLC0415
     folder = done_dir(work, accession)
-    rows = store.table(folder, ALTERNATES[0])
+    return alternates_of(lambda name: store.text(folder, name), ALTERNATES)
+
+
+def alternates_of(text, names):
+    """done_alternates' rows from a genome's files: text(name) -> its text or None; names: genomes.ALTERNATES."""
+    rows = store.table_of(text(names[0]))
     if not rows:
         return []
-    lines = [line.strip() for line in (store.text(folder, ALTERNATES[1]) or "").splitlines()]
+    lines = [line.strip() for line in (text(names[1]) or "").splitlines()]
     copies = {lines[i][1:]: lines[i + 1] for i in range(0, len(lines) - 1, 2)}
     feats = collections.defaultdict(list)
-    for f in store.table(folder, ALTERNATES[2]):
+    for f in store.table_of(text(names[2])):
         feats[(f["locus"], int(f["alt"]))].append((f["kind"], int(f["start"]), int(f["end"])))
     for r in rows:
         r["alt"] = int(r["alt"])
         r["copy"], r["features"] = copies.get(f"{r['locus']}|{r['alt']}", ""), feats[(r["locus"], r["alt"])]
     return rows
+
+
+def lineage_files(args):
+    """A genome's files the choice by lineage reads (collect), in one look without the store's lock (store.members:
+    threads read many genomes at once; since 2026-12-09, until then one genome after another): args (work, accession)
+    -> (done_alternates' rows, its FCS-GX ranges or None where it was not screened)."""
+    from .genomes import ALTERNATES, done_dir  # noqa: PLC0415
+    work, acc = args
+    names = ALTERNATES + ("fcs.tsv",)
+    got = store.members(done_dir(work, acc), names) or {}
+    texts = {n: store.decoded(n, got.get(n)) for n in names}
+    fcs = None if texts["fcs.tsv"] is None else [dict(f, start=int(f["start"]), end=int(f["end"]))
+                                                 for f in store.table_of(texts["fcs.tsv"])]
+    return alternates_of(texts.get, ALTERNATES), fcs
 
 
 LINEAGE_RANK = {"t": 3, "-": 2, "f": 0}  # own_species, best first; an undecided copy shared with another clade: 1
@@ -640,15 +659,16 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
             best_alt[(acc, locus)] = (lineage_rank(c), -k, c)
     taken = {key: (-negk, c) for key, (rank, negk, c) in best_alt.items() if rank > lineage_rank(checks[key])}
     if taken:
-        from .genomes import done_dir  # noqa: PLC0415
         by_key = {(r["accession"], r["locus"]): i for i, r in enumerate(copy_rows)}
         new_introns = []
-        for acc in sorted({a for a, _l in taken}):
-            alts = {(a["locus"], a["alt"]): a for a in done_alternates(work, acc)}
-            screened = store.has(done_dir(work, acc), "fcs.tsv")
-            fcs = [dict(f, start=int(f["start"]), end=int(f["end"]))
-                   for f in done_table(work, acc, "fcs.tsv")] if screened else None
-            for locus, (k, c) in sorted((lo, v) for (a_, lo), v in taken.items() if a_ == acc):
+        of_genome = collections.defaultdict(list)  # {accession: [(locus, (k, check))]}: its loci taken
+        for (a_, lo), v in taken.items():
+            of_genome[a_].append((lo, v))
+        accs = sorted(of_genome)
+        # their files READ_THREADS genomes at once (since 2026-12-09; one after another until then)
+        for acc, (alternates, fcs) in zip(accs, util.threaded(lineage_files, [(work, a) for a in accs])):
+            alts = {(a["locus"], a["alt"]): a for a in alternates}
+            for locus, (k, c) in sorted(of_genome[acc]):
                 if (locus, k) not in alts:
                     continue
                 alt, old = alts[(locus, k)], copy_rows[by_key[(acc, locus)]]
