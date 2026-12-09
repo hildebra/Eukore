@@ -456,7 +456,14 @@ package's typical use; `--read_low` keeps them), so its next numbers will differ
   `tools/eukore.sh sketch`), started once the copies' checks are done and waited for before the prune, rather than
   made after every other step; the prune runs beside the reference labels, the intraspecific panel is read beside
   the rRNA and organelle steps, the prokaryote screen's index is made beside the metadata and the merge, and the
-  reads of done genomes and organelle files those steps made one after another are made 16 at once.
+  reads of done genomes and organelle files those steps made one after another are made 16 at once. The BUSCO
+  searches are ordered by their bases rather than their copies (a long gene's parts no longer last), a part held
+  by a slow node is taken over by its size and dropped once the holder's hits are there, and the pass after the
+  searches runs a locus a process (~20 minutes on one core before, without holding every hit). The 18S types are
+  made 8 to 20 times faster (the same types), a group the checks share typed once, and the own-species checks'
+  two phases run at once. The package's metadata is written beside its benchmarks, the MD5s taken meanwhile, and
+  the benchmarks' BUSCO part, the other markers' six searches (now one check) and the tables of the package alone
+  run at once.
 - **Changes by format**: [docs/FORMAT.md](docs/FORMAT.md#changes). Format 6 (2026-11-09) brought the four confidence
   tiers, checked coding sequences, a Duplicated locus' copy chosen by lineage, the owner of a shared sequence, the
   18S checked to be a nucleus'.

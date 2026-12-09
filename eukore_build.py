@@ -91,7 +91,9 @@ LEFTOVER_AGE = 86400  # a download's .part (or a TOGA2 .2bit) untouched this lon
 
 
 def say(text):
-    print(f"[{datetime.datetime.now():%H:%M:%S}] {text}", flush=True)
+    # one write (print's text and end are two): lines said by threads at once never split
+    sys.stdout.write(f"[{datetime.datetime.now():%H:%M:%S}] {text}\n")
+    sys.stdout.flush()
 
 
 # --- sources -----------------------------------------------------------------------------------------------------
