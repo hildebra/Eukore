@@ -146,7 +146,8 @@ sketches' `k`, its thresholds `ani_min`, `share_min` and `hashes_min`, the `gene
 and those `without_sketch`, the `pairs` compared and the table's rows by `rules`; since format 8
 `prokaryote_screen` ([prokaryote_screen.tsv](#prokaryote_screentsv-format-8); `null` where the copies were not
 screened): the index's `version`, the GTDB sketches' `source` (file, bytes, mtime; since format 9 a list of every
-release's sketches and metadata files, each with its `release`), `gtdb_release` (since format 9 a list: `["226.0",
+release's sketches and metadata files, each with its `release`; r232's sketches file is YACHT's database zip,
+`gtdb-rs232-reps.k31_0.995_pretrained.zip`), `gtdb_release` (since format 9 a list: `["226.0",
 "232.0"]`), `k`, `max_hash` (the sketches' scale), its `genomes` and `hashes` (since format 9 `genomes_by_release` and
 `genomes_in_newer_release`, the genomes of both taken of r232's), the `common_hashes_dropped` (held across more than 3 phyla) and
 `low_complexity_hashes`, its `rules` and its `counts`: the copies listed (`copies_screened_with_hits`), the copies,
@@ -322,7 +323,9 @@ reader takes a package with or without the table. `tools/screen_reference.py` wr
 Since 2026-11-28 (where the build had GTDB's sketches, which the fetch stage downloads, and sourmash; or added by
 `--stage amend`): every BUSCO and marker copy whose window (its contig 50 kb either side, as the genome's run kept it)
 shares a k-mer of 31 with a genome of GTDB's species representatives (r226: 143,384 sketches, scaled 1,000; since
-format 9 r232's too, a genome of both releases once, from r232's sketch), a row each (`eukore/prokaryote_screen.py`). The window's k-mers are hashed as sourmash hashes them; a hash of a run of one to
+format 9 r232's too, 199,923 genomes, a genome of both releases once, from r232's sketch; r232's hashes are those
+of sourmash sketches as YACHT's index of them on Zenodo holds them, sourmash publishing none), a row each
+(`eukore/prokaryote_screen.py`). The window's k-mers are hashed as sourmash hashes them; a hash of a run of one to
 six bases repeated, of fewer than 12 distinct triplets (`CAAA..A`), or held by GTDB genomes of more than 3 phyla
 (conserved rRNA and tRNA k-mers) is no evidence; nor, since 2026-11-30, a hash of a copy's own span that copies of
 species of more than 2 phyla hold (NCBI phylum; without one, the taxon two below Eukaryota): a conserved eukaryote gene's

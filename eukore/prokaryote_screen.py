@@ -39,8 +39,9 @@ Several GTDB releases at once (since 2026-12-09; RELEASES: r226 and r232). Why: 
 at ~1e-5 (sponges, brown algae, fish, plants) on simulated samples of GTDB r232's bacteria absent from r226: their
 relatives' contigs in those eukaryotes' assemblies passed a screen against r226 alone. Every release whose sketches are
 in SOURCES is indexed; a genome in several (one accession_key) once, from the newest release's sketch, its taxonomy and
-category from the newest metadata that lists it. A release whose sketches sourmash does not serve (yet) is said and
-left out; tools/gtdb_sketches.sh makes them from GTDB's genomes.
+category from the newest metadata that lists it. sourmash publishes no sketches of r232: its hashes are read from
+YACHT's index of sourmash sketches of r232's representatives (read_yacht; the same k, scale and seed). A release whose
+sketches are not served is said and left out; tools/gtdb_sketches.sh makes them from GTDB's genomes.
 
 The whole contigs of protal's sketch genomes (screen_contigs, since 2026-12-09): protal's sketch (protal_sketch.py)
 samples every window of each species' genome off its copies, so a bacterium's contig in a eukaryote's assembly that
@@ -67,14 +68,18 @@ FOLDER = "prokaryote_screen"           # in SOURCES
 # it and its metadata files there (the genomes' GTDB taxonomy and NCBI category: a MAG or an isolate's)
 Release = collections.namedtuple("Release", "name sketches sketches_url url metadata")
 SOURMASH_DB = "https://farm.cse.ucdavis.edu/~ctbrown/sourmash-db"  # sourmash's published databases
-# the releases indexed together (since 2026-12-09), oldest first; r232's sketches' URL as sourmash names its releases'
-# (not verified on 2026-12-09: the host down for maintenance; tools/gtdb_sketches.sh makes them where none is served)
+# YACHT's GTDB r232 database (Zenodo 23818260, 2026-10-30, CC BY-SA 4.0; 5.1 GB): its index holds the hashes of
+# sourmash sketches of r232's 199,923 representatives (read_yacht)
+YACHT_R232 = "gtdb-rs232-reps.k31_0.995_pretrained.zip"
+YACHT_R232_URL = f"https://zenodo.org/api/records/23818260/files/{YACHT_R232}/content"
+# the releases indexed together (since 2026-12-09), oldest first. sourmash publishes no r232 (its newest GTDB collection
+# RS226, checked 2026-12-09): r232's hashes are YACHT's index of them; tools/gtdb_sketches.sh makes a release's
+# sketches from GTDB's genomes where neither is there
 RELEASES = (
     Release("226.0", "gtdb-rs226-reps.k31.sig.zip", f"{SOURMASH_DB}/gtdb-rs226/gtdb-rs226-reps.k31.sig.zip",
             "https://data.gtdb.ecogenomic.org/releases/release226/226.0",
             ("bac120_metadata_r226.tsv.gz", "ar53_metadata_r226.tsv.gz")),
-    Release("232.0", "gtdb-rs232-reps.k31.sig.zip", f"{SOURMASH_DB}/gtdb-rs232/gtdb-rs232-reps.k31.sig.zip",
-            "https://data.gtdb.ecogenomic.org/releases/release232/232.0",
+    Release("232.0", YACHT_R232, YACHT_R232_URL, "https://data.gtdb.ecogenomic.org/releases/release232/232.0",
             ("bac120_metadata_r232.tsv.gz", "ar53_metadata_r232.tsv.gz")),
 )
 # r226's files by their names of before 2026-12-09 (the one release then; its users and tests import them)
@@ -129,12 +134,12 @@ def is_sketches(path):
 
 
 def fetch(src_dir, download, log=print):
-    """Each release's sketches and metadata (RELEASES) into SOURCES/prokaryote_screen/ (each kept where there): ~3.7 GB
-    and ~230 MB a release. A release's sketches not served (since 2026-12-09: sourmash publishes a release's some time
-    after GTDB, and its host may be down) are said and the other files fetched: tools/gtdb_sketches.sh makes them from
-    GTDB's genomes. A metadata file not fetched raises OSError once every other file has been tried. A file that is
-    not what its name says (looks_right: a host's page in its place), fetched now or before, is removed and counts as
-    not fetched (since 2026-12-09)."""
+    """Each release's sketches and metadata (RELEASES) into SOURCES/prokaryote_screen/ (each kept where there): r226's
+    sourmash sketches ~3.7 GB, r232's YACHT index 5.1 GB (Zenodo), ~230 MB of metadata a release. A release's sketches
+    not served (since 2026-12-09: a host may be down) are said and the other files fetched: tools/gtdb_sketches.sh
+    makes them from GTDB's genomes. A metadata file not fetched raises OSError once every other file has been tried. A
+    file that is not what its name says (looks_right: a host's page in its place), fetched now or before, is removed
+    and counts as not fetched (since 2026-12-09)."""
     folder = folder_of(src_dir)
     os.makedirs(folder, exist_ok=True)
     failed = []
@@ -211,6 +216,150 @@ def _read_members(args):
     return out
 
 
+# --- YACHT's index (since 2026-12-09): the hashes of GTDB r232's representatives, which sourmash does not publish ----
+# YACHT (KoslickiLab) builds its databases from sourmash sketches and ships its run index in their place
+# (<prefix>_index.yidx, format 1: its repository's docs/yacht_index.md and rust/src/format.rs): every distinct hash of
+# the sketches with the one genome (manifest row) holding it, or a set of genomes. Its GTDB r232 database (Zenodo
+# 23818260) was sketched by sourmash's branchwater plugin (manysketch, k 31, scaled 1,000, seed 42), each genome named
+# "<accession> <organism>": the hashes of sourmash's own sketches, which read_yacht gives back genome by genome.
+YACHT_MAGIC, YACHT_HEADER, YACHT_VERSION = b"YACHTIDX", 256, 1
+YACHT_SEED = 42                        # sourmash's default seed: the hashes of read_signature's sketches and sketch()'s
+YACHT_FLAGS = dict(key64=1, dir64=2, mixed_seed=4)
+YACHT_COUNTS = ("ksize", "scaled", "n_rows", "n_keys", "n_sets", "n_members", "bucket_bits", "key_shift")
+YACHT_OFFSETS = ("sizes", "unique", "name_offsets", "name_bytes", "name_bytes_len", "dir", "entries", "set_offsets",
+                 "set_members", "set_weights", "file_len", "seed")
+YACHT_CHUNK = 1 << 24                  # the index' entries turned into genomes' hashes at once (~1 GB of arrays)
+
+
+def max_hash_of(scaled):
+    """sourmash's max_hash of a scale (its _get_max_hash_for_scaled: the largest hash over `scaled`)."""
+    return min(int(round((2 ** 64 - 1) / scaled, 0)), 2 ** 64 - 1)
+
+
+def yacht_member(path):
+    """A zip's YACHT index member (its ZipInfo), or None (a zip of sourmash signatures)."""
+    with zipfile.ZipFile(path) as z:
+        return next((i for i in z.infolist() if i.filename.endswith(".yidx")), None)
+
+
+def yacht_header(path):
+    """A zip's YACHT index -> (its header: a dict of YACHT_COUNTS, YACHT_OFFSETS, version and flags; where its bytes
+    start in the zip). Raises ValueError where it is no index of sourmash's hashes of DNA k-mers of K (another k or
+    seed, another format), cut short, or compressed in the zip (it is read in place, memory-mapped; YACHT's are
+    stored)."""
+    import struct  # noqa: PLC0415
+    info = yacht_member(path)
+    if info is None:
+        raise ValueError("no YACHT index (.yidx) in the zip")
+    if info.compress_type != zipfile.ZIP_STORED:
+        raise ValueError(f"{info.filename} is compressed in the zip (it is read in place: store it)")
+    with open(path, "rb") as fh:
+        fh.seek(info.header_offset)
+        local = fh.read(30)
+        start = info.header_offset + 30 + sum(struct.unpack_from("<HH", local, 26))
+        fh.seek(start)
+        data = fh.read(YACHT_HEADER)
+    if len(data) < YACHT_HEADER or data[:8] != YACHT_MAGIC:
+        raise ValueError(f"{info.filename} is no YACHT index")
+    head = dict(zip(("version", "flags"), struct.unpack_from("<II", data, 8)))
+    head.update(zip(YACHT_COUNTS, struct.unpack_from("<8Q", data, 16)))
+    head.update(zip(YACHT_OFFSETS, struct.unpack_from("<12Q", data, 112)))
+    if head["version"] != YACHT_VERSION:
+        raise ValueError(f"{info.filename}: YACHT index format {head['version']}, {YACHT_VERSION} read here")
+    if head["flags"] & YACHT_FLAGS["mixed_seed"] or head["seed"] != YACHT_SEED or head["ksize"] != K:
+        raise ValueError(f"{info.filename}: k {head['ksize']}, seed {head['seed']} (flags {head['flags']}): not "
+                         f"sourmash's hashes of k {K}, seed {YACHT_SEED}")
+    if head["file_len"] != info.file_size:
+        raise ValueError(f"{info.filename}: {info.file_size:,} bytes, {head['file_len']:,} in its header")
+    return head, start
+
+
+def read_yacht(path):
+    """A zip's YACHT index (yacht_header) -> (name, max_hash, hashes: a sorted uint64 array) of each genome (manifest
+    row), as read_signature gives a sketch's. One pass over the index' entries (YACHT_CHUNK at a time, in the order of
+    their hashes), each entry's hash given to its genome, or to each genome of its shared set, after the hashes before
+    it: every genome's hashes in one array, each genome's sorted. The index read memory-mapped from the zip; GTDB
+    r232's: 199,923 genomes, 648 M hashes of genomes, the array 5.2 GB. Raises ValueError where a genome has other than
+    its count (SIZES) of hashes: a damaged index."""
+    head, start = yacht_header(path)
+    n_rows, n_keys = head["n_rows"], head["n_keys"]
+
+    def section(name, dtype, count):
+        if not count:
+            return np.zeros(0, dtype=dtype)
+        return np.memmap(path, dtype=dtype, mode="r", offset=start + head[name], shape=(count,))
+    sizes = section("sizes", "<u4", n_rows)
+    name_at = np.asarray(section("name_offsets", "<u8", n_rows + 1), dtype=np.int64)
+    names = bytes(section("name_bytes", "u1", head["name_bytes_len"]))
+    folders = section("dir", "<u8" if head["flags"] & YACHT_FLAGS["dir64"] else "<u4", (1 << head["bucket_bits"]) + 1)
+    entry = (np.dtype([("key", "<u8"), ("val", "<u4"), ("pad", "<u4")]) if head["flags"] & YACHT_FLAGS["key64"]
+             else np.dtype([("key", "<u4"), ("val", "<u4")]))
+    entries = section("entries", entry, n_keys)
+    set_at = section("set_offsets", "<u8", head["n_sets"] + 1)
+    members = section("set_members", "<u4", head["n_members"])
+    at = np.zeros(n_rows + 1, dtype=np.int64)
+    np.cumsum(sizes, out=at[1:])
+    out = np.empty(int(at[-1]), dtype=np.uint64)  # every genome's hashes, genome after genome
+    cursor = at[:-1].copy()  # where each genome's next hash goes
+    shift = np.uint64(head["key_shift"])
+    for a in range(0, n_keys, YACHT_CHUNK):
+        b = min(a + YACHT_CHUNK, n_keys)
+        chunk = np.asarray(entries[a:b])
+        # an entry's hash: its bucket (the directory's range holding it) above the key's bits
+        lo = int(np.searchsorted(folders, a, side="right")) - 1
+        hi = int(np.searchsorted(folders, b - 1, side="right")) - 1
+        edges = np.clip(np.asarray(folders[lo:hi + 2], dtype=np.int64), a, b)
+        hashes = (np.repeat(np.arange(lo, hi + 1, dtype=np.uint64), np.diff(edges)) << shift) \
+            | chunk["key"].astype(np.uint64)
+        val = chunk["val"].astype(np.int64)
+        alone = val < n_rows
+        rows, held = [val[alone]], [hashes[alone]]
+        if not alone.all():  # a shared set's genomes: SET_MEMBERS[SET_OFFSETS[s]:SET_OFFSETS[s + 1]]
+            first = np.asarray(set_at[val[~alone] - n_rows], dtype=np.int64)
+            lens = np.asarray(set_at[val[~alone] - n_rows + 1], dtype=np.int64) - first
+            rows.append(np.asarray(members[np.repeat(first - np.cumsum(lens) + lens, lens)
+                                           + np.arange(int(lens.sum()))], dtype=np.int64))
+            held.append(np.repeat(hashes[~alone], lens))
+        rows, held = np.concatenate(rows), np.concatenate(held)
+        order = np.lexsort((held, rows))  # by genome, then hash
+        rows, held = rows[order], held[order]
+        starts = np.flatnonzero(np.r_[True, rows[1:] != rows[:-1]])
+        counts = np.diff(np.r_[starts, len(rows)])
+        out[cursor[rows] + np.arange(len(rows)) - np.repeat(starts, counts)] = held
+        cursor[rows[starts]] += counts
+    if not np.array_equal(cursor, at[1:]):
+        raise ValueError(f"{path}: YACHT index' genomes not holding their counts of hashes (a damaged index)")
+    max_hash = max_hash_of(head["scaled"])
+    for i in range(n_rows):
+        yield names[name_at[i]:name_at[i + 1]].decode(), max_hash, out[at[i]:at[i + 1]]
+
+
+def release_sketches(path, threads=1):
+    """A release's sketches file -> (name, max_hash, hashes) of each genome: YACHT's index (read_yacht, here) or
+    sourmash's signatures (read by `threads` processes, 500 a task)."""
+    if yacht_member(path) is not None:
+        yield from read_yacht(path)
+        return
+    with zipfile.ZipFile(path) as z:
+        names = sorted(n for n in z.namelist() if n.endswith((".sig", ".sig.gz")))
+    for got in util.ordered(_read_members, [(path, names[i:i + 500]) for i in range(0, len(names), 500)],
+                            max(1, threads)):
+        yield from got
+
+
+def unreadable(path):
+    """Why a release's sketches file there cannot be indexed (not a zip: a page served in its place; a YACHT index
+    yacht_header refuses), or None."""
+    if not is_sketches(path):
+        return "is not a zip (a page served in its place)"
+    try:
+        if yacht_member(path) is not None:
+            yacht_header(path)
+    except (ValueError, OSError, zipfile.BadZipFile) as e:
+        return f"cannot be read: {e}"
+    return None
+
+
 def accession_key(text):
     """An assembly accession's number, GCA/GCF and version left out (GTDB's RS_GCF_000006155.2 and a sketch's
     GCA_000006155.2 alike) -> e.g. 000006155, or None."""
@@ -265,17 +414,20 @@ def index(src_dir, threads=1, log=print):
     """The screen's index in SOURCES/prokaryote_screen/ (module docstring), made where there is none of this VERSION
     and these files (sources_of) -> its state, or None where no release's sketches are there. Every release whose
     sketches are there indexed (since 2026-12-09), the newest first: a genome in an older one too (genome_key) is left
-    out of that one, its taxonomy and category the newest metadata's that lists it. A release's sketches file that is no
-    zip (is_sketches: a page saved in its place) is said and left out (since 2026-12-09; it stopped the index before)."""
+    out of that one, its taxonomy and category the newest metadata's that lists it. A release's sketches are sourmash's
+    signatures or YACHT's index (release_sketches; r232's, since 2026-12-09). A sketches file that cannot be read
+    (unreadable: a page saved in its place) is said and its release left out (since 2026-12-09; it stopped the index
+    before)."""
     folder = folder_of(src_dir)
     present = []
     for rel in RELEASES:
         path = os.path.join(folder, rel.sketches)
-        if is_sketches(path):
-            present.append(rel)
+        why = unreadable(path) if os.path.isfile(path) else None
+        if why:
+            log(f"WARNING: prokaryote screen: {path} ({os.path.getsize(path):,} bytes) {why}: GTDB {rel.name} left out "
+                "of the index; remove it, and the fetch stage fetches it again")
         elif os.path.isfile(path):
-            log(f"WARNING: prokaryote screen: {path} ({os.path.getsize(path):,} bytes) is not a zip (a page served in "
-                f"its place): GTDB {rel.name} left out of the index; remove it, and the fetch stage fetches it again")
+            present.append(rel)
     if not present:
         return None
     source = sources_of(folder)
@@ -286,19 +438,14 @@ def index(src_dir, threads=1, log=print):
     size = sum(s["bytes"] for s in source if s["file"] in {rel.sketches for rel in present})
     log(f"prokaryote screen: indexing GTDB {', '.join(rel.name for rel in present)}'s sketches in {folder} "
         f"({size / 1e9:.1f} GB) on {threads} processes")
-    chunks = []  # (release, (zip, its members)), the newest release's first
-    for rel in reversed(present):
-        zpath = os.path.join(folder, rel.sketches)
-        with zipfile.ZipFile(zpath) as z:
-            names = sorted(n for n in z.namelist() if n.endswith((".sig", ".sig.gz")))
-        chunks += [(rel.name, (zpath, names[i:i + 500])) for i in range(0, len(names), 500)]
     # each sketch's hashes cut into BUCKETS ranges of the hash space as read (a sketch's hashes are sorted), each
     # range sorted and written on its own: the memory of the hashes once, not of the whole index three times (the
-    # first version, killed at 21 GB on 23)
+    # first version, killed at 21 GB on 23); a part is a view of its sketch's array (YACHT's: of one array of all)
     genomes, released, seen, pieces, max_hash, bounds = [], [], set(), [[] for _ in range(BUCKETS)], None, None
     n_again, n_scale = 0, 0  # a genome of an older release's sketches indexed already; a sketch of another scale
-    for (release, _chunk), got in zip(chunks, util.ordered(_read_members, [c for _r, c in chunks], max(1, threads))):
-        for name, mh, hashes in got:
+    for rel in reversed(present):  # the newest release first
+        release = rel.name
+        for name, mh, hashes in release_sketches(os.path.join(folder, rel.sketches), threads):
             if max_hash is None:
                 max_hash = mh
                 bounds = np.array([max_hash * i // BUCKETS for i in range(1, BUCKETS)], dtype=np.uint64)
@@ -312,7 +459,7 @@ def index(src_dir, threads=1, log=print):
             seen.add(key)
             for b, part in enumerate(np.split(hashes, np.searchsorted(hashes, bounds))):
                 if len(part):
-                    pieces[b].append((part.copy(), len(genomes)))
+                    pieces[b].append((part, len(genomes)))
             genomes.append(name)
             released.append(release)
     if not genomes:

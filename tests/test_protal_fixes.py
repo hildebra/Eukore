@@ -28,7 +28,8 @@ from eukore import amend, ncbi as ncbi_mod, package, prokaryote_screen as ps, qc
 import fixtures as fx  # noqa: E402
 
 HAS_SOURMASH = importlib.util.find_spec("sourmash") is not None
-MAX_HASH = 2 ** 64 // 50  # scaled 50: more hashes a short test sequence than GTDB's 1,000
+MAX_HASH = ps.max_hash_of(50)  # scaled 50 as sourmash makes it (YACHT's index names a scale): more hashes a short
+#                                test sequence than GTDB's 1,000
 
 
 def seq_of(n, seed):

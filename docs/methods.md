@@ -1102,13 +1102,27 @@ every window of a species' genome off its copies: a bacterium's contig holding n
 
 Since 2026-12-09 the screen's index (`prokaryote_screen.index`) holds GTDB r232's species representatives beside
 r226's, each genome once (a genome of both, by its accession, from r232's sketch), its taxonomy and NCBI category from
-the newest metadata that lists it, and its release; the copies' windows are screened against both. sourmash publishes a
-release's sketches some time after GTDB does: where r232's are not served the fetch says so and the build goes on with
-r226's. A file that is not what its name says (a sketches file no zip, a metadata file no gzip) counts as not served:
-on 2026-12-09 sourmash's host, in maintenance, answered every file with its maintenance page (status 200), which was
-saved as r232's sketches and stopped the index. The fetch removes such a file, now or left by a build before, and
-fetches it again; the index says so and leaves that release out. `tools/gtdb_sketches.sh` makes a release's sketches
-from GTDB's genomes (`sourmash sketch dna`, k 31, scaled 1,000, each named by its accession). With `--protal`, the whole contigs of protal's sketch genomes (each species' representative
+the newest metadata that lists it, and its release; the copies' windows are screened against both.
+
+sourmash publishes no sketches of r232 (its newest GTDB collection is RS226, 2026-12-09). r232's hashes come from
+YACHT's GTDB r232 database (Zenodo record 23818260, 2026-10-30, CC BY-SA 4.0, 5.1 GB): YACHT sketched r232's 199,923
+representatives from GTDB's genomes with sourmash's branchwater plugin (k 31, scaled 1,000, seed 42, each named by its
+accession) and ships its run index of them in place of the sketches: every distinct hash with the genome or genomes
+holding it (YACHT's `docs/yacht_index.md`). `prokaryote_screen.read_yacht` gives each genome's hashes back from it, in
+one pass over its entries, the index read in place from the zip. The hashes are sourmash's own: three r232 genomes
+taken at random (GCF_012276695.1, GCF_014522325.1, GCA_963579845.1, NCBI's assemblies) sketched by sourmash 4.9 (k
+31, scaled 1,000) gave 1,325, 1,476 and 1,331 hashes, the same hashes as YACHT's index for each (2026-12-09). Read
+whole, the index gives 199,923 genomes and 648,276,796 hashes of genomes in 141 s (one process, 10.9 GB at its peak,
+the 5.1 GB file mapped in); the screen's index of r232 alone took 5 minutes on 4 processes, 11.2 GB at its peak, and
+holds 645,653,404 hashes (90,175 of more than 3 phyla left out). Where a release's file is not served the fetch says
+so and the build goes on with the others. A file that is not what its name says (a sketches file no zip, a metadata file no
+gzip) counts as not served: on 2026-12-09 sourmash's host, in maintenance, answered every file with its maintenance
+page (status 200), which was saved as r232's sketches and stopped the index. The fetch removes such a file, now or
+left by a build before, and fetches it again; the index says so and leaves that release out, as it does a YACHT index
+of another k or seed. `tools/gtdb_sketches.sh` makes a release's sketches from GTDB's genomes where neither sourmash
+nor YACHT publishes them (`sourmash sketch dna`, k 31, scaled 1,000, each named by its accession).
+
+With `--protal`, the whole contigs of protal's sketch genomes (each species' representative
 and its further assemblies on disk) are hashed as a window is and judged by the window's rule
 (`prokaryote_screen.screen_all_contigs`): a contig one GTDB genome holds 10% or more of (2 hashes at least), or half of
 4 or fewer, is that genome's DNA (93% ANI or more over the whole contig) and left out of the sketch whole, as a

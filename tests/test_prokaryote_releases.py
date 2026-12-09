@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Tests of the prokaryote screen's GTDB releases and whole contigs (since 2026-12-09; eukore/prokaryote_screen.py,
 eukore/protal_sketch.py, tools/gtdb_sketches.sh) with small stand-in sketches: two releases indexed together (a genome
-in both once, from the newer release's sketch, with the newest metadata), the fetch going on where a release's
-sketches are not served or a host's page comes in their place (removed, and left out of the index), a genome's contigs screened (a bacterium's of either release flagged, a eukaryote's not, one
+in both once, from the newer release's sketch, with the newest metadata; r232's read from a YACHT index, read_yacht),
+the fetch going on where a release's sketches are not served or a host's page comes in their place (removed, and left
+out of the index), a genome's contigs screened (a bacterium's of either release flagged, a eukaryote's not, one
 holding a copy with introns never), each genome's screen kept and made again under another index, the flagged
 contigs' whole spans in protal's gene positions (the sketch made again with them), and the sketches made from GTDB's
 genomes by the tool. Those needing sourmash are skipped without it.
@@ -10,12 +11,15 @@ genomes by the tool. Those needing sourmash are skipped without it.
     python3 -m unittest discover -s tests -t tests
 """
 
+import collections
 import functools
 import gzip
 import importlib.util
+import itertools
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -23,6 +27,8 @@ import tempfile
 import unittest
 import zipfile
 from unittest import mock
+
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
@@ -57,13 +63,71 @@ def quiet(*_a):
     pass
 
 
+def yacht_index(sketches, scaled=50, bucket_bits=4, seed=42):
+    """A YACHT run index (format 1, laid out as YACHT's rust/src/format.rs writes it) of sketches [(name, hashes)]
+    -> its bytes. 8-byte entries where the hashes' bits above the buckets' fit 32, else 16."""
+    n_rows = len(sketches)
+    rows = {}
+    for r, (_name, hashes) in enumerate(sketches):
+        for h in sorted(set(int(h) for h in hashes)):
+            rows.setdefault(h, []).append(r)
+    key_shift = max(max(rows).bit_length() - bucket_bits, 0)
+    key64 = key_shift > 32
+    sets, entries, per_bucket = {}, [], [0] * (1 << bucket_bits)
+    for h in sorted(rows):
+        held = tuple(rows[h])
+        val = held[0] if len(held) == 1 else n_rows + sets.setdefault(held, len(sets))
+        entries.append((h & ((1 << key_shift) - 1), val))
+        per_bucket[h >> key_shift] += 1
+    weights = collections.Counter(tuple(rows[h]) for h in rows if len(rows[h]) > 1)
+    names = [n.encode() for n, _h in sketches]
+    unique = [sum(1 for h in rows if rows[h] == [r]) for r in range(n_rows)]
+    set_list = sorted(sets, key=sets.get)
+    parts = dict(
+        sizes=struct.pack(f"<{n_rows}I", *[len(set(map(int, h))) for _n, h in sketches]),
+        unique=struct.pack(f"<{n_rows}I", *unique),
+        name_offsets=struct.pack(f"<{n_rows + 1}Q", *itertools.accumulate([0] + [len(n) for n in names])),
+        name_bytes=b"".join(names),
+        dir=struct.pack(f"<{len(per_bucket) + 1}I", *itertools.accumulate([0] + per_bucket)),
+        entries=b"".join(struct.pack("<QII", k, v, 0) if key64 else struct.pack("<II", k, v) for k, v in entries),
+        set_offsets=struct.pack(f"<{len(set_list) + 1}Q", *itertools.accumulate([0] + [len(s) for s in set_list])),
+        set_members=struct.pack(f"<{sum(map(len, set_list))}I", *[r for s in set_list for r in s]),
+        set_weights=struct.pack(f"<{len(set_list)}I", *[weights[s] for s in set_list]))
+    body, at = b"", {}
+    for name, data in parts.items():
+        body += b"\0" * (-(256 + len(body)) % 64)
+        at[name] = 256 + len(body)
+        body += data
+    head = ps.YACHT_MAGIC + struct.pack("<II", ps.YACHT_VERSION, ps.YACHT_FLAGS["key64"] if key64 else 0)
+    head += struct.pack("<8Q", 31, scaled, n_rows, len(entries), len(set_list), sum(map(len, set_list)), bucket_bits,
+                        key_shift) + b"\0" * 32
+    head += struct.pack("<12Q", at["sizes"], at["unique"], at["name_offsets"], at["name_bytes"],
+                        len(parts["name_bytes"]), at["dir"], at["entries"], at["set_offsets"], at["set_members"],
+                        at["set_weights"], 256 + len(body), seed)
+    return head + b"\0" * (256 - len(head)) + body
+
+
+def write_yacht(path, sketches, compress=zipfile.ZIP_STORED, **how):
+    """A YACHT database's zip (its index stored, beside a manifest, as YACHT's) of sketches [(name, hashes)]."""
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("db/db_processed_manifest.tsv", "organism_name\n" + "".join(f"{n}\n" for n, _h in sketches),
+                   compress_type=zipfile.ZIP_DEFLATED)
+        z.writestr("db/db_index.yidx", yacht_index(sketches, **how), compress_type=compress)
+
+
 def write_release(src_dir, release):
-    """A release's stand-in sketches and bacterial metadata in SOURCES/prokaryote_screen/."""
+    """A release's stand-in sketches and bacterial metadata in SOURCES/prokaryote_screen/: r226's sourmash's
+    signatures, r232's YACHT's index of them (as RELEASES names)."""
     folder = ps.folder_of(src_dir)
     os.makedirs(folder, exist_ok=True)
-    with zipfile.ZipFile(os.path.join(folder, release.sketches), "w") as z:
-        for i, (name, seq) in enumerate(SKETCHES[release]):
-            z.writestr(f"signatures/{i}.sig.gz", gzip.compress(json.dumps(pf.signature(name, seq)).encode()))
+    path = os.path.join(folder, release.sketches)
+    sigs = [(name, pf.signature(name, seq)) for name, seq in SKETCHES[release]]
+    if release is R232:
+        write_yacht(path, [(name, sig[0]["signatures"][0]["mins"]) for name, sig in sigs])
+    else:
+        with zipfile.ZipFile(path, "w") as z:
+            for i, (_name, sig) in enumerate(sigs):
+                z.writestr(f"signatures/{i}.sig.gz", gzip.compress(json.dumps(sig).encode()))
     with gzip.open(os.path.join(folder, release.metadata[0]), "wt") as fh:
         fh.write("accession\tgtdb_taxonomy\tncbi_genome_category\n"
                  + "".join("\t".join(r) + "\n" for r in METADATA[release]))
@@ -97,8 +161,10 @@ class TestReleaseTable(unittest.TestCase):
                           ("bac120_metadata_r226.tsv.gz", "ar53_metadata_r226.tsv.gz")))
         self.assertTrue(ps.SKETCHES_URL.endswith("/gtdb-rs226/gtdb-rs226-reps.k31.sig.zip"))
         self.assertEqual([r.name for r in ps.RELEASES], ["226.0", "232.0"])
-        self.assertEqual(R232.sketches_url, "https://farm.cse.ucdavis.edu/~ctbrown/sourmash-db/gtdb-rs232/"
-                                            "gtdb-rs232-reps.k31.sig.zip")
+        # r232's: YACHT's index on Zenodo (sourmash publishes no r232)
+        self.assertEqual((R232.sketches, R232.sketches_url),
+                         ("gtdb-rs232-reps.k31_0.995_pretrained.zip", "https://zenodo.org/api/records/23818260/files/"
+                          "gtdb-rs232-reps.k31_0.995_pretrained.zip/content"))
         self.assertEqual(f"{R232.url}/{R232.metadata[1]}", "https://data.gtdb.ecogenomic.org/releases/release232/"
                                                            "232.0/ar53_metadata_r232.tsv.gz")
 
@@ -168,6 +234,51 @@ class TestReleaseTable(unittest.TestCase):
                 ps.fetch(src, functools.partial(download, refuse=(f"{R226.url}/{R226.metadata[0]}",)), said.append)
             self.assertEqual(asked, [R226.sketches_url, f"{R226.url}/{R226.metadata[0]}"])
             self.assertTrue(os.path.isfile(os.path.join(folder, R226.sketches)))
+
+
+class TestYacht(unittest.TestCase):
+    """YACHT's index read back genome by genome (read_yacht), without sourmash: a genome's own hashes, hashes two or
+    three genomes share, empty buckets, both entry widths, chunks that cut buckets and shared sets."""
+    GENOMES = [("GCA_000000001.1 Alpha bacterium", [5, 9, 1 << 33, (1 << 34) + 7, 70]),
+               ("GCA_000000002.1 Beta bacterium", [9, 11, (1 << 35) + 1, (1 << 34) + 7]),
+               ("GCF_000000003.2 Gamma archaeon", [11, 9, 3 << 34, (1 << 35) + 1])]
+
+    def test_read_back(self):
+        want = [(n, ps.max_hash_of(50), sorted(set(h))) for n, h in self.GENOMES]
+        with tempfile.TemporaryDirectory() as tmp:
+            for bucket_bits in (4, 2):  # hashes under 2**36: keys of 32 bits (8-byte entries), of 34 (16-byte)
+                path = os.path.join(tmp, f"bits{bucket_bits}.zip")
+                write_yacht(path, self.GENOMES, bucket_bits=bucket_bits)
+                for chunk in (ps.YACHT_CHUNK, 1, 3):
+                    with mock.patch.object(ps, "YACHT_CHUNK", chunk):
+                        got = [(n, m, h.tolist()) for n, m, h in ps.release_sketches(path)]
+                    self.assertEqual(got, want, (bucket_bits, chunk))
+                    self.assertTrue(all(h.dtype == np.uint64 for _n, _m, h in ps.read_yacht(path)))
+            self.assertIsNone(ps.unreadable(path))
+
+    def test_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for what, how in {"another seed": dict(seed=7), "compressed": dict(compress=zipfile.ZIP_DEFLATED),
+                              "another k": dict(ksize=21)}.items():
+                path = os.path.join(tmp, "y.zip")
+                if what == "another k":  # the header's k: its first count
+                    data = bytearray(yacht_index(self.GENOMES))
+                    data[16:24] = struct.pack("<Q", 21)
+                    with zipfile.ZipFile(path, "w") as z:
+                        z.writestr("db/db_index.yidx", bytes(data))
+                else:
+                    write_yacht(path, self.GENOMES, **how)
+                self.assertIn("cannot be read", ps.unreadable(path) or "", what)
+                with self.assertRaises(ValueError):
+                    list(ps.read_yacht(path))
+            # a genome's hashes other than its count: a damaged index
+            data = bytearray(yacht_index(self.GENOMES))
+            at = struct.unpack_from("<Q", data, 112)[0]  # SIZES
+            data[at:at + 4] = struct.pack("<I", 6)
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("db/db_index.yidx", bytes(data))
+            with self.assertRaises(ValueError):
+                list(ps.read_yacht(path))
 
 
 @unittest.skipUnless(HAS_SOURMASH, "no sourmash")
@@ -391,7 +502,7 @@ class TestSketchTool(unittest.TestCase):
             env = dict(os.environ, URL=f"file://{archive}", LOCK=os.path.join(tmp, "lock"))
             got = subprocess.run(["bash", script, out, "2"], env=env, capture_output=True, text=True)
             self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-            zpath = os.path.join(out, R232.sketches)
+            zpath = os.path.join(out, "gtdb-rs232-reps.k31.sig.zip")
             with zipfile.ZipFile(zpath) as z:
                 names = [n for n in z.namelist() if n.endswith((".sig", ".sig.gz"))]
             sigs = ps._read_members((zpath, names))

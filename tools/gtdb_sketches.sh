@@ -1,11 +1,12 @@
 #!/bin/bash
 # GTDB's species representatives' sourmash sketches made from its genomes (since 2026-12-09), for a release whose
-# sketches sourmash does not publish (eukore/prokaryote_screen.py's RELEASES: its fetch says so and goes on without
-# them): gtdb-rs<R>-reps.k31.sig.zip as sourmash's own (DNA, k 31, scaled 1,000, no abundances), each signature named
-# by its genome's accession (GCA_/GCF_..., which prokaryote_screen.accession_key reads), for SOURCES/prokaryote_screen/.
+# sketches neither sourmash nor YACHT publishes (eukore/prokaryote_screen.py's RELEASES; r232's hashes come from
+# YACHT's index on Zenodo): gtdb-rs<R>-reps.k31.sig.zip as sourmash's own (DNA, k 31, scaled 1,000, no abundances),
+# each signature named by its genome's accession (GCA_/GCF_..., which prokaryote_screen.accession_key reads), for
+# SOURCES/prokaryote_screen/ under the file name RELEASES gives the release (the index reads either kind of zip).
 #
 #   bash tools/gtdb_sketches.sh DIR [THREADS]     # RELEASE=232 (the default): GTDB r232's genomes, 192 GB
-#   mv DIR/gtdb-rs232-reps.k31.sig.zip SOURCES/prokaryote_screen/   # the next build indexes it with r226's
+#   mv DIR/gtdb-rs232-reps.k31.sig.zip SOURCES/prokaryote_screen/<RELEASES' file of the release>
 #
 # Its steps, each kept where done (a rerun goes on where the last stopped):
 #   1. GTDB's genomic_files_reps/gtdb_genomes_reps_r<R>.tar.gz downloaded into DIR (curl, resumed where cut; URL=

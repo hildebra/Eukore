@@ -448,8 +448,8 @@ package's typical use; `--read_low` keeps them), so its next numbers will differ
   joined by "/") left out of every source, and isolate-named species twinned with another species dropped, the
   same-species merge run first (`metadata/species_dropped.tsv`); groups of near-identical species with one kept name
   for protal (99% within a genus, 99.5% across genera of one family, over 100 loci; `metadata/species_groups.tsv`,
-  the package's species not merged); and the prokaryote screen against GTDB r232's representatives beside r226's,
-  with a check of whole contigs of the sketched genomes (`metadata/prokaryote_contigs.tsv`, those contigs left out
+  the package's species not merged); and the prokaryote screen against GTDB r232's representatives beside r226's
+  (r232's hashes read from YACHT's index on Zenodo, sourmash publishing none), with a check of whole contigs of the sketched genomes (`metadata/prokaryote_contigs.tsv`, those contigs left out
   of protal's sketch).
 - **Changes by format**: [docs/FORMAT.md](docs/FORMAT.md#changes). Format 6 (2026-11-09) brought the four confidence
   tiers, checked coding sequences, a Duplicated locus' copy chosen by lineage, the owner of a shared sequence, the
