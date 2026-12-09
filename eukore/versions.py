@@ -45,7 +45,9 @@ STEPS = {
     # (digest; eukore_build.process_fingerprint). MAJOR raised where a change makes a process run take a genome or pass
     # it did not (another rule of what is run again), so that an array's later tasks plan again rather than end at once.
     # 1.0 (2026-11-19): versioned here (until then the note held a digest of every module's text).
-    "process_plan": "1.0",
+    # 2.0 (2026-12-09): the genome set without crossed species in any source (ncbi.crossed: TOGA2's, the TSA's,
+    #   EukProt's, the model species' too; dropped.py), so that an array's tasks plan the new set.
+    "process_plan": "2.0",
 
     # A locus' proteins' rows on its profile, from hmmalign (align.align_locus: WORK/align/<locus>.<the HMM's MD5><tag>,
     # a line a distinct protein). MAJOR raised where a row's reading from hmmalign's output changes.
@@ -143,7 +145,13 @@ STEPS = {
     # The prokaryote screen's index of GTDB's sketches (prokaryote_screen.index: SOURCES/prokaryote_screen/state.json's
     # `version`, with the sketches' file). MAJOR raised where the index' layout or the hashes it drops change.
     # 1.0 (2026-11-28): new.
-    "prokaryote_screen_index": "1.0",
+    # 2.0 (2026-12-09): GTDB's representatives of several releases (r226 and r232: protal's evalv0.1 found bacteria of
+    #   r232 absent from r226 in eukaryote assemblies), each genome its release.
+    "prokaryote_screen_index": "2.0",
+    # A genome's kept contig screen (prokaryote_screen.screen_genome_contigs: WORK/prokaryote_contigs/<accession>.tsv,
+    # its key with this MAJOR beside the index'). MAJOR raised where the contigs' rules or columns change.
+    # 1.0 (2026-12-09): new (protal's sketch genomes' contigs a GTDB genome holds, left out of the sketch).
+    "prokaryote_contigs": "1.0",
 }
 
 

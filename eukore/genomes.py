@@ -40,6 +40,7 @@ import time
 from . import annotation as annotation_mod
 from . import loci as loci_mod
 from . import metadata as metadata_mod
+from . import ncbi as ncbi_mod
 from . import odb as odb_mod
 from . import placement, quality, species, store, util, versions
 
@@ -49,8 +50,10 @@ EXCLUDE = {"contaminated", "unverified source organism", "misassembled", "chimer
 # hold both parents' copies of nearly every locus (the 2026-11-05 trial: 24-30 of 30 Duplicated), and their reads are
 # their parents'. A named hybrid species (Saccharomyces pastorianus; NCBI's "Genus x epithet": Fragaria x ananassa,
 # Mentha x piperita) stays, its duplicated loci flagged: a cross names two species before its x (until 2026-11-06 any
-# " x " did, and the strawberry was left out).
-HYBRID = re.compile(r"^\S+\s+\S+.*\s[x×]\s")
+# " x " did, and the strawberry was left out). Since 2026-12-09 ncbi.crossed's rule (crosses, fusants, hybrid
+# cultivars, two names joined by "/"), in every source of genomes: NCBI's, the model species', EukProt's records',
+# TOGA2's and the TSA's (until then NCBI's alone: TOGA2's "Bos indicus x Bos taurus" was a species of the package).
+HYBRID = ncbi_mod.CROSSED[0][1]
 CATEGORY = {"reference genome": 0, "representative genome": 1}
 LEVEL = {"Complete Genome": 0, "Chromosome": 1, "Scaffold": 2, "Contig": 3}
 LOCI_COLUMNS = ("locus", "status", "contig", "contig_length", "start", "end", "strand", "length", "cds_length",
@@ -103,7 +106,7 @@ def representatives(assemblies, ncbi, inside=None, keep_excluded=True):
     by_species, excluded = collections.defaultdict(list), collections.defaultdict(list)
     for row in assemblies:
         sp = ncbi.species_of(row["species_taxid"])
-        if ncbi.rank.get(sp) != "species" or ncbi.is_placeholder(sp) or HYBRID.search(ncbi.name.get(sp, "")) \
+        if ncbi.rank.get(sp) != "species" or ncbi.is_placeholder(sp) or ncbi.is_crossed(sp) \
                 or (inside and not inside(sp)):
             continue
         if set(row.get("flags") or ()) & EXCLUDE:
@@ -249,7 +252,7 @@ def jobs(ncbi, assemblies, refseq_rows=(), model_rows=(), inside=None, no_assemb
     model_species = {}
     for m in model_rows:
         sp = ncbi.species_of(int(m["ncbi_taxid"]))
-        if inside and not inside(sp):
+        if (inside and not inside(sp)) or ncbi.is_crossed(sp):
             continue
         model_species[sp] = m
     for sp, (best, others) in sorted(reps.items()):
@@ -267,7 +270,7 @@ def jobs(ncbi, assemblies, refseq_rows=(), model_rows=(), inside=None, no_assemb
         add(row, "model", sp, rest, unit=m.get("rdna_unit", "-"))
     for acc, (sp, path, organism) in sorted((no_assembly or {}).items()):
         sp = ncbi.species_of(sp)
-        if sp in reps or sp in model_species or (inside and not inside(sp)):
+        if sp in reps or sp in model_species or (inside and not inside(sp)) or ncbi.is_crossed(sp):
             continue
         add(dict(accession=acc, taxid=sp, organism=organism), "no_assembly", sp, path=path)
     return out
@@ -331,7 +334,8 @@ def tsa_jobs(ncbi, rows, job_map, inside=None, min_bases=TSA_MIN_BASES):
     best = {}
     for r in rows:
         sp = ncbi.species_of(int(r["tax_id"]))
-        if ncbi.rank.get(sp) != "species" or sp in held or ncbi.is_placeholder(sp) or (inside and not inside(sp)):
+        if ncbi.rank.get(sp) != "species" or sp in held or ncbi.is_placeholder(sp) or ncbi.is_crossed(sp) \
+                or (inside and not inside(sp)):
             continue
         if r.get("base_count", "").isdigit() and int(r["base_count"]) < min_bases:  # TSA_MIN_BASES (2026-11-14)
             continue
@@ -470,7 +474,8 @@ def toga2_jobs(ncbi, rows, job_map, inside=None, groups=("vertebrate_mammalian",
         if r.get("genome", "-") == "-":
             continue
         sp = ncbi.species_of(ncbi.merged.get(int(r["species_taxid"]), int(r["species_taxid"])))
-        if sp in have or sp not in ncbi.parent or ncbi.rank.get(sp) != "species" or (inside and not inside(sp)):
+        if sp in have or sp not in ncbi.parent or ncbi.rank.get(sp) != "species" or ncbi.is_crossed(sp) \
+                or (inside and not inside(sp)):
             continue
         if ("vertebrate_mammalian" if MAMMALIA in ncbi.ancestors(sp) else "vertebrate_other") not in groups:
             continue
@@ -584,8 +589,10 @@ def fetch_genome(job, path, **how):
 
 # "merged into a named species" (since 2026-11-20): a chosen isolate-named species the package stage merged into a
 # named species of its genus (same_species.FATE; set by the build after fates, which knows nothing of the sketches)
+# "dropped: an isolate's twin" (since 2026-12-09; dropped.FATE): a chosen isolate-named species the checks dropped as a
+# twin of another; "hybrid" since then every crossed species (ncbi.crossed)
 FATES = ("chosen", "chosen, flagged", "model species", "no assembly (records)", "TOGA2's genome",
-         "merged into a named species",
+         "merged into a named species", "dropped: an isolate's twin",
          "every assembly excluded", "every assembly excluded, kept", "placeholder", "hybrid", "not a species", "not in the taxdump", "no download")
 
 
@@ -627,7 +634,7 @@ def fates(ncbi, assemblies, job_map, inside=None):
     for sp, flagged in excluded.items():
         out[sp] = ("not in the taxdump" if sp not in ncbi.parent else "not a species" if ncbi.rank.get(sp) != "species"
                    else "placeholder" if ncbi.is_placeholder(sp)
-                   else "hybrid" if HYBRID.search(ncbi.name.get(sp, "")) else "every assembly excluded"
+                   else "hybrid" if ncbi.is_crossed(sp) else "every assembly excluded"
                    if all(flagged) else "no download")  # its genomes without an FTP path
     return out
 

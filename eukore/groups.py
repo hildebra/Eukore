@@ -39,6 +39,19 @@ def group_of(ncbi, taxid):
     return classify(ncbi, taxid)[1]
 
 
+def below_group(ncbi, taxid):
+    """The NCBI clades between a species' group (its most specific clade in the table, left out) and the species (left
+    out too), the deepest last (since 2026-12-09: tiers.py's clades of their own)."""
+    taxid = int(taxid)
+    table = rows()
+    out = []
+    for t in ncbi.ancestors(ncbi.merged.get(taxid, taxid)):
+        if t in table:
+            break
+        out.append(t)
+    return out[:0:-1]  # the species itself (the first) left out, the deepest clade last
+
+
 def supergroup_of(ncbi, taxid):
     return classify(ncbi, taxid)[0]
 

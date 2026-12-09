@@ -36,6 +36,52 @@ class TiersTest(unittest.TestCase):
         self.assertEqual((genomes["P3"]["complete_expected"], genomes["P3"]["tier"]), ("0.750", "genome"))
         self.assertEqual((genomes["A0"]["expected_loci"], genomes["A0"]["tier"]), (10, "poor"))
 
+    def test_a_clade_of_its_own(self):
+        # since 2026-12-09 (protal's evalv0.1: no Giardia): Metamonada's set is its parabasalids' (L0-L19); Fornicata's
+        # three chromosome-level genomes hold L15-L29, a quarter of it, so Fornicata (taxid 200) takes a set of its own
+        # and its scaffold genome holding 12 of those 15 is a genome, not poor; Giardia (201) has two references alone
+        # and keeps Fornicata's set; Parabasalia (100), its references whole, keeps the group's
+        loci = {f"L{i}" for i in range(30)}
+        genomes, statuses, group, clades = {}, {}, {}, {}
+        for i in range(4):
+            genomes[f"T{i}"] = genome()
+            statuses[f"T{i}"] = {f"L{j}": "Single" for j in range(20)}
+            clades[f"T{i}"] = [100]
+        for i in range(3):
+            genomes[f"F{i}"] = genome()
+            statuses[f"F{i}"] = {f"L{j}": "Single" for j in range(15, 30)}
+            clades[f"F{i}"] = [200, 201] if i < 2 else [200]
+        genomes["F3"] = genome("Scaffold", contigs=500)
+        statuses["F3"] = {f"L{j}": "Single" for j in range(15, 27)}
+        clades["F3"] = [200, 201]
+        group = {a: "Metamonada" for a in genomes}
+        names = {100: "Parabasalia", 200: "Fornicata", 201: "Giardia"}
+        flat = {a: dict(g) for a, g in genomes.items()}
+        tiers.assign(flat, statuses, group, loci)  # as until 2026-12-09: Fornicata's genomes all poor
+        self.assertEqual({flat[a]["tier"] for a in ("F0", "F1", "F2", "F3")}, {"poor"})
+        sets = tiers.assign(genomes, statuses, group, loci, clades, names.get)
+        self.assertEqual(sets["Metamonada"], frozenset(f"L{j}" for j in range(20)))
+        self.assertEqual(sets["Fornicata"], frozenset(f"L{j}" for j in range(15, 30)))
+        self.assertNotIn("Giardia", sets)
+        self.assertEqual((genomes["F3"]["expected_clade"], genomes["F3"]["complete_expected"], genomes["F3"]["tier"]),
+                         ("Fornicata", "0.800", "genome"))
+        self.assertEqual((genomes["T0"]["expected_clade"], genomes["T0"]["tier"]), ("Metamonada", "genome"))
+        # a clade whose own set would hold under CLADE_SET_MIN BUSCOs keeps the group's
+        few = {a: {l: s for l, s in st.items() if a.startswith("T") or l in ("L15", "L16")}
+               for a, st in statuses.items()}
+        tiers.assign(genomes, few, group, loci, clades, names.get)
+        self.assertEqual((genomes["F3"]["expected_clade"], genomes["F3"]["tier"]), ("Metamonada", "poor"))
+
+    def test_clades_below_the_group(self):
+        # groups.below_group: Giardia intestinalis' clades between Metamonada (data/supergroups.tsv) and the species
+        from eukore import groups, ncbi as ncbi_mod  # noqa: PLC0415
+        n = ncbi_mod.Ncbi.__new__(ncbi_mod.Ncbi)
+        n.parent = {1: 1, 2759: 1, 2611341: 2759, 207245: 2611341, 5739: 207245, 5740: 5739, 5741: 5740}
+        n.merged = {}
+        self.assertEqual(groups.below_group(n, 5741), [207245, 5739, 5740])
+        self.assertEqual(groups.group_of(n, 5741), "Metamonada")
+        self.assertEqual(groups.below_group(n, 2611341), [])
+
     def test_tiers(self):
         whole = {l: "Single" for l in LOCI}
         self.assertEqual(tiers.tier_of(genome(flags="partial genome"), 0.2), "partial")

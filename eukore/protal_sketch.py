@@ -15,6 +15,13 @@ are left out (protal's alignment covers those genes): each copy's span on its co
 all, from its genome's loci.tsv and alternates.tsv in WORK/done (positions; a copy joined across contigs gives its best
 piece's span alone, as loci.tsv does). A species' entries scale with its representative's size (entries()).
 
+The contigs that are a bacterium's DNA (since 2026-12-09) are left out whole: each flagged contig's span, 1 to its
+length, under the locus CONTIG_LOCUS (build's contigs: prokaryote_screen.screen_all_contigs' flagged contigs of these
+genomes, against GTDB r226 and r232). protal drops the windows its own prokaryotes share, but not those of a bacterium
+its database lacks: protal called sponges, brown algae, fish and plants at ~1e-5 on simulated samples of r232-only
+bacteria, by such contigs in their assemblies. They are lines of gene_positions.tsv, so its MD5 in the key changes
+with them: a kept sketch is made again.
+
 Its memory (since 2026-11-29): protal 2.5.59's `sketch --memory_gb` sets every round's candidates by the memory
 given (the same sketch in far fewer rounds; until then 4 x a species' entries a round, and each round reads every genome
 again: the DB0.5 build's 27,749 genomes, 6.2 TB, took ~3 h a round and went on past round 5). The build passes the
@@ -61,6 +68,7 @@ NOT_GENOMES = ("tsa", "no_assembly")  # a transcriptome, EukProt's records: no g
 # (same_species.SOURCE): the named species' further genome, never a species keeping its windows out of that one's
 FURTHER = ("assembly", "intraspecific", "merged")
 POSITION_COLUMNS = ("contig", "start", "end", "genome", "locus")  # protal reads contig, start, end (1-based, inclusive)
+CONTIG_LOCUS = "prokaryote_contig"  # the locus of a flagged contig's whole span (since 2026-12-09)
 SUMMARY = "protal sketch: "        # protal's summary line starts so and holds "in the sketch ("
 VERSION_SECONDS = 60
 GB = 2 ** 30                       # protal's --memory_gb counts GB of 2^30 bytes
@@ -111,21 +119,27 @@ def spans_of(got):
     return out
 
 
-def positions(work, accessions, path, threads=util.READ_THREADS):
+def positions(work, accessions, path, threads=util.READ_THREADS, contigs=None):
     """The copies' spans on the genomes (accessions, in WORK/done) into path (POSITION_COLUMNS, a header first) -> (the
-    spans written, the accessions without a done genome's loci.tsv: none of their spans known)."""
+    copies' spans written, the accessions without a done genome's loci.tsv: none of their copies' spans known).
+    contigs: {accession: [(contig, length)]} of the contigs left out whole (since 2026-12-09: a bacterium's DNA,
+    prokaryote_screen.flagged_contigs), each written 1 to its length under CONTIG_LOCUS, a genome without loci.tsv's
+    too."""
     from .genomes import ALTERNATES, done_dir  # noqa: PLC0415
     read = functools.partial(store.members, wanted=("loci.tsv", ALTERNATES[0]))
+    contigs = contigs or {}
     n, without = 0, []
     with open(path, "w", newline="\n") as fh:
         fh.write("\t".join(POSITION_COLUMNS) + "\n")
         for acc, got in zip(accessions, util.threaded(read, [done_dir(work, a) for a in accessions], threads)):
+            spans = set()
             if not got or got.get("loci.tsv") is None:
                 without.append(acc)
-                continue
-            spans = sorted(spans_of(got))
-            fh.writelines(f"{contig}\t{start}\t{end}\t{acc}\t{locus}\n" for contig, start, end, locus in spans)
-            n += len(spans)
+            else:
+                spans = spans_of(got)
+                n += len(spans)
+            spans |= {(contig, 1, int(length), CONTIG_LOCUS) for contig, length in contigs.get(acc, ())}
+            fh.writelines(f"{contig}\t{start}\t{end}\t{acc}\t{locus}\n" for contig, start, end, locus in sorted(spans))
     return n, without
 
 
@@ -252,18 +266,22 @@ def about_of(kept, state, stale=None):
                **(kept["key"].get("entries") or {}), species=kept["about"].get("species"),
                genomes=kept["about"].get("genomes"), gene_spans=kept["about"].get("gene_spans"),
                made=kept["about"].get("made"), state=state)
+    if kept["about"].get("prokaryote_contigs") is not None:  # a sketch made with the contig screen's (2026-12-09)
+        out["prokaryote_contigs"] = kept["about"]["prokaryote_contigs"]
     if stale:
         out["stale"] = stale
     return out
 
 
 def build(binary, genomes, genome_file, work, kmers=KMERS, mb=MB, threads=1, left_out=(), log=print, exponent=EXPONENT,
-          memory=None):
+          memory=None, contigs=None):
     """protal's sketch of the package's species (module docstring), made by binary in WORK/protal_sketch/ or kept from
     an earlier run -> (its path, or None where there is none: a failure is said, never raised past here; the
     manifest's inputs.protal_sketch, or None). genomes, genome_file, left_out: table_rows'; kmers, mb, exponent:
     entries'; memory: the bytes the build may use (opts.memory), protal's --memory_gb made of it as protal starts
-    (memory_for) where the binary takes the option."""
+    (memory_for) where the binary takes the option; contigs: {accession: [(contig, length)]} of the contigs left out
+    whole (since 2026-12-09: prokaryote_screen.flagged_contigs; positions), None where not screened (the manifest
+    then says nothing of them). The key changes with them (gene_positions.tsv's MD5)."""
     folder = os.path.join(work, FOLDER)
     os.makedirs(folder, exist_ok=True)
     sketch, partial = os.path.join(folder, SKETCH), os.path.join(folder, SKETCH + PARTIAL)
@@ -275,13 +293,20 @@ def build(binary, genomes, genome_file, work, kmers=KMERS, mb=MB, threads=1, lef
     nxt = {name: os.path.join(folder, name + NEXT) for name in (TABLE, POSITIONS)}
     with open(nxt[TABLE], "w", newline="\n") as fh:
         fh.writelines(f"{k}\t{p}\n" for k, _a, p in rows)
-    n_spans, without = positions(work, [a for _k, a, _p in rows], nxt[POSITIONS])
+    n_spans, without = positions(work, [a for _k, a, _p in rows], nxt[POSITIONS], contigs=contigs)
     reps_without = [a for a in without if a in keys]
     log(f"protal sketch: {n_spans:,} BUSCO and marker copies' spans left out of the windows"
         + (f"; no copies known (no done loci.tsv) of {len(reps_without):,} representatives (e.g. {reps_without[:3]}), "
            "the sketch made without their spans" if reps_without else "")
         + (f"; {len(without) - len(reps_without):,} further assemblies without (none called)"
            if len(without) > len(reps_without) else ""))
+    n_contigs = None
+    if contigs is not None:
+        taken = [(a, c) for _k, a, _p in rows for c in contigs.get(a, ())]
+        n_contigs = len(taken)
+        log(f"protal sketch: {n_contigs:,} contigs of {len({a for a, _c in taken}):,} genomes left out whole "
+            f"({sum(int(length) for _a, (_c, length) in taken) / 1e6:,.1f} Mb; a GTDB genome's DNA, "
+            f"{CONTIG_LOCUS} in {POSITIONS})")
     options = entries(kmers, mb, exponent)
     key = dict(protal=binary_state(binary), entries=options, table_md5=util.md5(nxt[TABLE]),
                positions_md5=util.md5(nxt[POSITIONS]))
@@ -341,6 +366,8 @@ def build(binary, genomes, genome_file, work, kmers=KMERS, mb=MB, threads=1, lef
         log("  " + summary)
     kept = dict(key=key, about=dict(version=version, species=len(keys), genomes=len(rows), gene_spans=n_spans,
                                     made=datetime.datetime.now().isoformat(timespec="seconds"), summary=summary))
+    if n_contigs is not None:
+        kept["about"]["prokaryote_contigs"] = n_contigs
     with open(os.path.join(folder, KEY + NEXT), "w", newline="\n") as fh:
         json.dump(kept, fh, indent=1)
     os.replace(os.path.join(folder, KEY + NEXT), os.path.join(folder, KEY))

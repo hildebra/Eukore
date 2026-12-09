@@ -358,24 +358,44 @@ class ProtalSketchTest(unittest.TestCase):
                                          threads=3, genomes=w.folder, work=w.work, report_minutes=10)
             stages = []
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(eukore_build.protal_step(opts, collected, stages), (None, None))
+                self.assertEqual(eukore_build.protal_step(opts, collected, stages), (None, None, None))
             self.assertIn("protal sketch: none made (no --protal)", out.getvalue())
             self.assertEqual((stages, w.ran()), ([], []))  # not timed, nothing run
             opts.protal = os.path.join(tmp, "no_such_protal")
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(eukore_build.protal_step(opts, collected, stages), (None, None))
+                self.assertEqual(eukore_build.protal_step(opts, collected, stages), (None, None, None))
             self.assertIn("no such program", out.getvalue())
+            self.assertEqual(stages, [])  # since 2026-12-09 the program looked for before the step is timed
             opts.protal, opts.memory = w.protal, 8 * ps.GB  # the build's memory: protal's --memory_gb
             with contextlib.redirect_stdout(io.StringIO()) as out, \
                     mock.patch.object(ps, "resident", return_value=ps.GB):
-                writer, about = eukore_build.protal_step(opts, collected, stages)
-            self.assertEqual((about["kmers"], about["species"], [s for s, _t in stages]),
-                             (7, 2, ["protal genome sketch"] * 2))
+                writer, about, contig_rows = eukore_build.protal_step(opts, collected, stages)
+            self.assertEqual((about["kmers"], about["species"], [s for s, _t in stages], contig_rows),
+                             (7, 2, ["protal genome sketch"], None))
+            self.assertNotIn("prokaryote_contigs", about)  # no screen: the manifest says nothing of contigs
+            self.assertIn("protal's sketch made with every contig", out.getvalue())
             self.assertEqual(w.ran()[-1][-14:], ["--kmers", "7", "--kmers_mb", "100", "--kmers_exponent", "1.0",
                                                 "--kmers_min", "7", "--kmers_max", "0", "-t", "3", "--memory_gb", "7"])
             part = os.path.join(tmp, "part")
             writer(part)
             self.assertTrue(os.path.isfile(os.path.join(part, ps.IN_PACKAGE)))
+            # with the prokaryote screen's index (since 2026-12-09): the sketch genomes' contigs screened first, the
+            # flagged left out of the sketch whole, the screen's rows returned for metadata/prokaryote_contigs.tsv
+            from eukore import prokaryote_screen  # noqa: PLC0415
+            screened = [dict(accession=YEAST, contig="bact1", length="5000", flagged="t"),
+                        dict(accession=YEAST, contig="c1", length="9000", flagged="f")]
+            opts.sources, stages[:] = os.path.join(tmp, "sources"), []
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(ps, "resident", return_value=ps.GB), \
+                    mock.patch.object(prokaryote_screen, "screen_all_contigs", return_value=screened) as screen:
+                _writer, about, contig_rows = eukore_build.protal_step(opts, collected, stages, {"genomes": 1})
+            self.assertEqual(contig_rows, screened)
+            self.assertIn(YEAST, [a for a, _p in screen.call_args[0][1]])
+            self.assertNotIn(POOR, [a for a, _p in screen.call_args[0][1]])  # collect's dropped: not sketched
+            self.assertEqual(([s for s, _t in stages], about["prokaryote_contigs"]),
+                             (["prokaryote contig screen", "protal genome sketch"], 1))
+            with open(os.path.join(w.work, ps.FOLDER, ps.POSITIONS)) as fh:
+                self.assertIn(f"bact1\t1\t5000\t{YEAST}\t{ps.CONTIG_LOCUS}\n", fh.read())
 
     def test_the_options(self):
         import eukore_build  # noqa: PLC0415

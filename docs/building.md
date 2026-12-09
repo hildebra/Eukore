@@ -469,14 +469,25 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
   - checks the copies across species;
   - since 2026-11-28 (format 8), unless `--no_prokaryote_screen` or without GTDB's sketches (the fetch stage's) or
     sourmash: screens each copy's window (its contig 50 kb either side, the run's `windows.fna.gz`) against GTDB r226's
-    species representatives (`eukore/prokaryote_screen.py`: their sourmash sketches, k 31, scaled 1,000, indexed once
+    species representatives, since 2026-12-09 (format 9) r232's too, a genome of both once
+    (`eukore/prokaryote_screen.py`: their sourmash sketches, k 31, scaled 1,000, indexed once
     into `SOURCES/prokaryote_screen/`, ~6 GB of sorted hashes read memory-mapped by every reader of the genomes): a copy
     whose window one GTDB genome holds 10% or more of (and 2 hashes or more) is `low`, flagged `prokaryote`, its GTDB
     genome and taxon in `busco/copies.tsv`'s `prokaryote` and `prokaryote_screen.tsv`;
   - since 2026-11-28 (format 8), unless `--no_species_pairs`: lists the species pairs whose copies are 98% alike or
     more at the median shared locus, across genera, from the checks' own identities (`eukore/species_pairs.py`), with
     their genomes' ANI (the sketches), what NCBI's, Open Tree's and EUKARYOME's taxonomies say of them and which to
-    keep (`metadata/species_pairs.tsv`);
+    keep (`metadata/species_pairs.tsv`); since 2026-12-09 (format 9) protal's groups of species from them, one kept
+    name a group (`metadata/species_groups.tsv`; the package's species not merged);
+  - since 2026-12-09 (format 9), unless `--keep_isolate_twins`: after the checks' searches, drops each isolate-named
+    species 98% alike or more over 64 shared loci to a named species the merge did not take, and of isolates twinned
+    only with each other all but one a group, by their genomes' ranking (`eukore/dropped.py`); the crossed species
+    (crosses, fusants, hybrid cultivars, two names joined by `/`) are left out of every source from the plan on; both
+    listed in `metadata/species_dropped.tsv`;
+  - since 2026-12-09 (format 9), with `--protal` and the prokaryote screen: screens the whole contigs of protal's
+    sketch genomes against the same index (`prokaryote_screen.screen_all_contigs`, each genome's result kept in
+    `WORK/prokaryote_contigs/`): a contig a GTDB genome holds is left out of protal's sketch whole
+    (`metadata/prokaryote_contigs.tsv`);
   - since 0.2: aligns the copies' proteins to BUSCO's HMMs (hmmalign, `-t` loci at once; cached in `WORK/align`), places their introns,
     checks each genome's genetic code;
   - annotates the published rRNA reads (barrnap and ITSx over `-t` threads, 250 reads a batch);
@@ -525,7 +536,7 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
 | `--groups` | all six | NCBI's assembly groups: `fungi`, `protozoa`, `plant`, `invertebrate`, `vertebrate_mammalian`, `vertebrate_other` (comma-separated) |
 | `--species` | | a trial: only the species inside these NCBI taxids' clades (comma-separated, or a file of one per line) |
 | `--loci FILE` | every BUSCO | call only these BUSCOs (one per line, or a loci table's first column): a quicker trial |
-| `--version` | `YYYY.MM` of today | the package's version, in its folder's name (Eukore's own version, 0.2.8, is in the manifest's `eukore`) |
+| `--version` | `YYYY.MM` of today | the package's version, in its folder's name (Eukore's own version, 0.2.9, is in the manifest's `eukore`) |
 | `-V` | | print Eukore's own version and exit |
 | `--keep_gb` | none: no genome deleted | the genomes kept in `OUT/genomes`, GB: cut back to it before the package is written (its `genomes.tsv` says which are kept); with it, a superseded assembly's genome file is deleted once the new one is done too; the rRNA donors and the intraspecific panel's assemblies are pruned with the rest (since 2026-11-16) (until 2026-11-08 the default was 1000) |
 | `-t`, `--threads` | 8 | threads in all; since 2026-11-09 also those that compress every `.gz` file the build writes (BGZF: the package's and the release's at level 9, the work folder's at 6) |
@@ -542,8 +553,9 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
 | `--no_midori2` | fetched | no MIDORI2 (since 2026-11-14 the fetch stage takes its newest release from Zenodo) |
 | `--sourmash PATH`, `--no_sketches` | `sourmash` on the PATH | sourmash, which sketches each genome before the prune (`metadata/sketches.zip`); without sketches no same-species merge |
 | `--no_species_merge` | merged | no same-species merge (since 2026-11-20: an isolate-named species whose genome is 95% ANI or more to a named species' of its genus, 70% or more of it held there, is filed under that species; named pairs and hybrids left to review; `metadata/species_merges.tsv`, `eukore/same_species.py`): every NCBI species its own, as before |
-| `--no_prokaryote_screen` | screened | no prokaryote screen of the copies' windows (since 2026-11-28: GTDB r226's species representatives' sourmash sketches, ~3.7 GB, and metadata, ~230 MB, which the fetch stage downloads into `SOURCES/prokaryote_screen/`; `busco/copies.tsv`'s `prokaryote`, `prokaryote_screen.tsv`); also no such download |
-| `--no_species_pairs` | listed | no species pairs table (since 2026-11-28: `metadata/species_pairs.tsv`, the pairs whose copies are 98% alike or more across genera) |
+| `--no_prokaryote_screen` | screened | no prokaryote screen of the copies' windows (since 2026-11-28: GTDB r226's species representatives' sourmash sketches, ~3.7 GB, and metadata, ~230 MB, which the fetch stage downloads into `SOURCES/prokaryote_screen/`; `busco/copies.tsv`'s `prokaryote`, `prokaryote_screen.tsv`; since 2026-12-09 r232's too, ~3.7 GB and ~230 MB more, and with `--protal` the sketch genomes' contigs, `metadata/prokaryote_contigs.tsv`); also no such download. Where sourmash serves no sketches of r232, the fetch says so and goes on: `tools/gtdb_sketches.sh` makes them from GTDB's genomes (~192 GB download, then one sketch a genome on all cores), into `SOURCES/prokaryote_screen/` |
+| `--no_species_pairs` | listed | no species pairs table (since 2026-11-28: `metadata/species_pairs.tsv`, the pairs whose copies are 98% alike or more across genera), nor protal's species groups (`metadata/species_groups.tsv`, since 2026-12-09), nor isolate twins dropped |
+| `--keep_isolate_twins` | dropped | keeps every isolate-named species twinned with another species (since 2026-12-09: an isolate 98% alike or more over 64 shared loci to a named species the same-species merge did not take, and all but one of a group of isolates twinned only with each other, are dropped; `metadata/species_dropped.tsv`) |
 | `--amend_fetch` | | with `--stage amend`: only GTDB's sketches and the package's genomes protal's sketch takes that are not in `--genomes` (the prune deleted them) fetched, `--downloads` at a time: a download node's job before `--stage amend` itself |
 | `--protal BIN` | none made | protal, which makes its genome sketch of the package's species before the prune (`metadata/protal_sketch.bin`, which protal's database builds merge into their own sketch; since 2026-11-19), in the release a download of its own (`Eukore_<version>_protal_sketch.bin`); not looked for on the PATH |
 | `--protal_sketch_kmers N` | 5000 | the protal sketch's entries for a species whose genome is `--protal_sketch_mb` Mb, growing with its genome's size to the power `--protal_sketch_exponent`, at least N, no upper bound (`protal sketch --kmers`, `--kmers_min`): by default 6,600 for a genome of 12 Mb, 16,700 for 500 Mb, 26,200 for 3 Gb; for all eukaryotes (33,341 species) ~490 M entries, ~5.9 GB, ~37 GB of memory while protal sketch runs. protal's database build takes them all |

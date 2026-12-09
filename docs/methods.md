@@ -1014,3 +1014,108 @@ Marssonina zanthoxyli and Drepanopeziza brunnea (6 loci of 129 98% alike; ANI 93
 ANI 90.0%), two pairs of species, their reads' 99% alignments from conserved stretches. On these pairs the copies'
 99% separates the genomes 98% ANI or more alike from those 93% or less; a strain pair of 95-97% ANI needs the
 taxonomy.
+
+## protal's benchmark fixes, format 9 (since 2026-12-09)
+
+protal's first full benchmark (evalv0.1: protal 2.6.25 on GTDB r226 v47, its eukaryote part built from Eukore_2026.11,
+the 2026-11-17 package amended to format 8) traced five gaps to the package. Eukore 0.2.9 closes them; the counts
+below are of Eukore_2026.11 and protal's copy of its species pairs (`eukaryote_twins.tsv`), before a rebuild.
+
+### A clade's own expected BUSCOs
+
+Giardia intestinalis (taxid 5741; GCF_000002435) was missed in every library that held it: the package held no copy
+of it. Not the plan, the run, its genetic code or the prune: its genome was run and its BUSCOs called, but its tier was
+`poor` and its copies left out. Metamonada's expected set (74 BUSCOs in the 2026-11-17 build: those found in half its
+whole assemblies or more) is that of its parabasalids and Preaxostyla, which hold 54-83% of the 129 BUSCOs whole;
+every genome of Fornicata held 26-47% of the set, its chromosome-level ones too (G. duodenalis 40.5%, G. muris 37.8%,
+Spironucleus salmonicida 28.4%): all 11 were `poor`. A group (`data/supergroups.tsv`) can hold lineages whose losses
+its set does not show. Since 2026-12-09 (`eukore/tiers.py`'s `clade_sets`) each NCBI clade between a genome's group
+and its species (`groups.below_group`) is looked at, from the group down: a clade with 3 whole assemblies or more
+whose assemblies hold a median under half of the set it would take (its group's, or that of a clade above it with a
+set of its own) takes its own set, the BUSCOs found in half its whole assemblies or more (10 at least, else it keeps
+the set above). A genome's set is the deepest such clade's; `genomes.tsv`'s `expected_clade` names it. A clade whose
+genomes hold the set above keeps it: animals', plants' and most fungi's sets stay their groups'. Of the two other
+species protal missed in all its libraries, neither was missing from the package: Acanthamoeba castellanii's
+representative (str. Neff, GCA_000313135.1, scaffolds) held 116 BUSCO copies (79.5% of Amoebozoa's set, tier
+`genome`), 36 rRNA records and 11 organelle genes, with three further assemblies in the barcode gap's panel;
+Debaryomyces hansenii's (CBS767, GCA_000006445.2, chromosomes) 130 copies (92.2%, `genome`), 61 rRNA records and 8
+organelle genes, three further assemblies too. Their misses are protal's to trace.
+
+### Species left out: crossed species and isolate twins
+
+**Crossed species** (`ncbi.crossed`, `eukore/dropped.py`). Until 2026-12-09 only NCBI's assemblies of a cross of two
+named species ("A b x C d") were left out; TOGA2's genome of "Bos indicus x Bos taurus", NCBI's fusants of two yeasts
+("Saccharomyces cerevisiae/Schizosaccharomyces pombe fusant", "Pleurotus ostreatus/Saccharomyces cerevisiae fusant")
+and hybrid cultivars ("Rosa hybrid cultivar", "Malus hybrid rootstock") were species of the package, with their
+copies, rRNA records and organelle genes; their reads are their parents'. Eukore_2026.11 held, by its names: 1 cross
+of TOGA2's, 14 fusants and hybrid cultivars of NCBI's, 17 crosses and hybrid cultivars among the transcriptomes, 2
+names of two species joined by "/" of NCBI's ("Leishmania cf. guyanensis/panamensis"), 23 crosses by rRNA records alone
+and 487 by organelle genes alone (MIDORI2's and RefSeq's crosses of fish, birds and bats). One rule now holds for
+every source: a species whose NCBI name is a cross (two names crossed), a fusant, a "hybrid" or two names joined by
+"/" (not in an isolate's code: "Fusarium sp. FIESC/28") is left out of the genome set (NCBI's, the model species',
+EukProt's, TOGA2's and the TSA's), the rRNA records and the organelle genes, and listed in
+`metadata/species_dropped.tsv` with what each source held of it. A named hybrid species ("Genus x epithet": Fragaria x
+ananassa, Mentha x piperita, Saccharomyces pastorianus; a nothogenus' species) stays: its lineage is its own, and its
+reads are its own (Eukore_2026.11 held 120 such species).
+
+**Isolate twins.** The same-species merge (2026-11-20) came after the 2026.11 build, and the amendment to format 8 did
+not run it: "Saccharomyces sp. M14", S. cerevisiae's twin at 99.6%, stayed a species, called in all 18 D6331
+libraries while S. cerevisiae was missed in 27 of 27 of them in a host's reads. A twin is a pair of species whose
+copies are 98% alike or more at the median over 64 shared loci or more (`species_pairs.py`'s measure; protal's
+`eukaryote_twins.tsv`). Since 2026-12-09 the checks across species (`qc.check`'s drop, after the searches and before
+the lengths, the verdicts and the pairs, so that the searches kept in `WORK/qc/` stay good) drop:
+- an isolate-named species (`<Genus> sp. <isolate>`, `<Clade> gen. sp. <isolate>`) twinned with a named species: the
+  merge, which runs first, merges it into that species where their genomes' sketches say one species (95% ANI, 70%
+  held: it is then that species' further genome, no species of its own, and no twin); one it did not merge is dropped;
+- of isolates twinned only with each other (Blastocystis' subtype isolates, Ostreococcus' bins): taken by their genome's
+  rank (`genomes.rank`), the first kept, each twinned with a kept one dropped, the next not twinned with a kept one
+  kept, and so on: never a whole group.
+An isolate in no twin pair stays. A dropped twin's rRNA records, organelle genes, further assemblies and protal sketch
+go too; `species_dropped.tsv` names its nearest kept twin. In protal's copy of Eukore_2026.11's pairs, 573 isolate-named
+species are twins: 162 of a named species (98 of them of the named species' genus, which the merge may take; 64 of
+another genus, dropped), and 411 twinned only with other isolates, in 144 groups, of which 147 would be kept and 264
+dropped. `--keep_isolate_twins` keeps them all.
+
+### protal's groups of species
+
+`species_pairs.tsv`'s `keep` is decided pair by pair and can contradict itself (Bos taurus vs B. gaurus kept gaurus,
+vs B. frontalis kept taurus, vs Bison bonasus kept Bison), and protal held only twins out of training: cattle reads
+split over seven names, pig reads over Sus scrofa, S. cebifrons and Phacochoerus. `metadata/species_groups.tsv`
+(`eukore/species_groups.py`) gives one kept name a group. Two species are linked at a median identity of 99% or more
+within a genus, 99.5% or more across genera of one family (never across families), over 100 shared loci or more, a
+crossed species or an isolate's name never; a group is a star around its kept species (the species taken in the kept
+order, each not yet grouped one with its linked species not yet grouped), never a chain of links. The kept name: a
+model species, a RefSeq genome, not a named hybrid, type material, the better tier, more loci, the older taxid. The
+thresholds were the user's choice (2026-12-09) among those measured on protal's copy of the pairs: at 99% within a
+genus and 99.5% across genera, 1,928 groups of 3,946 species, 166 of them across genera (Bison with Bos at 99.6%;
+Phacochoerus, Sus and Babyrousa at 99.1-99.6%). The package does not merge them: the table is protal's, which files a
+group's members' reads under its kept species in its own conversion, and a user of the package sees each species as
+NCBI names it (`species_pairs.tsv`'s `keep` follows the groups). A merge in the package stays the same-species
+merge's, for an isolate whose genome is a named species' (an error of naming).
+
+### GTDB r232 and the sketch genomes' contigs
+
+On simulated samples of GTDB r232's bacteria absent from r226, protal called ~10 eukaryotes a sample at ~1e-5
+(sponges, brown algae, fish, plants): the bacteria's relatives' contigs in those eukaryotes' assemblies. Two gaps let
+them through. The prokaryote screen held r226 alone, and it screened the copies' windows, while protal's sketch samples
+every window of a species' genome off its copies: a bacterium's contig holding no copy was never looked at.
+
+Since 2026-12-09 the screen's index (`prokaryote_screen.index`) holds GTDB r232's species representatives beside
+r226's, each genome once (a genome of both, by its accession, from r232's sketch), its taxonomy and NCBI category from
+the newest metadata that lists it, and its release; the copies' windows are screened against both. sourmash publishes a
+release's sketches some time after GTDB does: where r232's are not served the fetch says so and the build goes on with
+r226's, and `tools/gtdb_sketches.sh` makes them from GTDB's genomes (`sourmash sketch dna`, k 31, scaled 1,000, each
+named by its accession). With `--protal`, the whole contigs of protal's sketch genomes (each species' representative
+and its further assemblies on disk) are hashed as a window is and judged by the window's rule
+(`prokaryote_screen.screen_all_contigs`): a contig one GTDB genome holds 10% or more of (2 hashes at least), or half of
+4 or fewer, is that genome's DNA (93% ANI or more over the whole contig) and left out of the sketch whole, as a
+`prokaryote_contig` span of its `gene_positions.tsv`. A contig holding a copy with introns is the eukaryote's own and
+never flagged: a GTDB MAG holding it was binned with the eukaryote. The contigs are not taken out of the package: a
+copy on one is judged by its window, flagged where its window is a GTDB genome's. Each genome's screen is kept in
+`WORK/prokaryote_contigs/` under the index's key, the genome file's size, its spliced contigs and the screen's MAJOR
+(`versions.py`'s `prokaryote_contigs`), so a rebuild screens again only what changed. A contig is read in pieces of
+4 Mb, never whole; the ~28,000 sketch genomes (~6 TB) take about one pass over the genomes, as one of protal's sketch
+rounds does. tiara and FCS-GX stay off on the cluster (tiara's environment, FCS-GX's ~470 GB database): the k-mer
+screen sees only bacteria GTDB holds, a coverage or GC outlier it cannot see. Not measured before the HPC run: how
+many contigs of the listed species (sponges, brown algae, fish, plants) are flagged; `metadata/prokaryote_contigs.tsv`
+and the manifest's `inputs.prokaryote_contigs` say it after the rebuild.

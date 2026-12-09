@@ -36,7 +36,7 @@ Eukore is two things:
 
 It is made for tools that detect and profile eukaryotes in metagenomes (protal reads it as its only source of
 eukaryote marker genes, rRNA and names), and for anyone needing clean eukaryote marker genes: phylogenetics, primer
-design, barcoding, contamination screens. Eukore's version is 0.2.8 (package format 8); it was named EUKDB until
+design, barcoding, contamination screens. Eukore's version is 0.2.9 (package format 9); it was named EUKDB until
 2026-11-06.
 
 <p align="center">
@@ -50,7 +50,7 @@ design, barcoding, contamination screens. Eukore's version is 0.2.8 (package for
 28S), the organelle barcodes (COI, CYTB, 12S, 16S, rbcL, matK, ...), which primer pairs amplify it, its names in
 seven taxonomies, and how far each sequence can be trusted.
 
-**Taken in** (Eukore 0.2.8, format 8):
+**Taken in** (Eukore 0.2.9, format 9):
 - **Genomes**: one assembly per NCBI species of GenBank's six eukaryote divisions (fungi, protists, plants,
   invertebrates, vertebrates), the best by NCBI's flags, its FCS-GX and ANI reports, RefSeq status, level and
   contiguity; TOGA2's vertebrate assemblies NCBI lacks; for a species without a genome, its INSDC transcriptome (TSA,
@@ -72,12 +72,23 @@ seven taxonomies, and how far each sequence can be trusted.
 **Left out:**
 - an assembly NCBI flags (contaminated, unverified source organism, misassembled, chimeric, low quality), one FCS-GX
   finds mostly another organism's or that fails NCBI's ANI check, where the species has a better one; assemblies
-  under 2 Mb or under 30% of the species' typical size; NCBI's placeholder species (`sp.`, uncultured) and crosses of two species ("A x B");
+  under 2 Mb or under 30% of the species' typical size; NCBI's placeholder species (`sp.`, uncultured);
+- crossed species, from every source (since 2026-12-09; until then NCBI's crosses alone): crosses of two species
+  ("Bos indicus x Bos taurus", TOGA2's), fusants ("Saccharomyces cerevisiae/Schizosaccharomyces pombe fusant"),
+  hybrid cultivars and rootstocks, and names of two species joined by "/" ("Leishmania cf. guyanensis/panamensis"):
+  their genomes, transcriptomes, rRNA records and organelle genes. A named hybrid species ("Fragaria x ananassa")
+  stays (`metadata/species_dropped.tsv`);
 - as a species of its own, an isolate-named species ("Saccharomyces sp. M14") whose genome is a named species' of its
   genus (95% ANI): its genome is that species' further genome (`metadata/species_merges.tsv`, since 2026-11-20);
+- an isolate-named species whose copies are another species' (98% alike or more at the median over 64 shared loci or
+  more; since 2026-12-09): dropped where its twin is a named species the merge above did not merge it into; of
+  isolates twinned only with each other (Blastocystis' subtype isolates), the best genome's kept
+  (`metadata/species_dropped.tsv`, with the twin; `--keep_isolate_twins` keeps them);
 - the BUSCO copies of a genome that is a part of one, holds under half its clade's expected BUSCOs, or is the
   flagged only assembly of its species (the species stays, with its rRNA and organelle genes;
-  `--keep_poor_genomes` keeps the copies, `low`);
+  `--keep_poor_genomes` keeps the copies, `low`). A clade below a group whose reference genomes hold under half of
+  the group's expected BUSCOs has its own set since 2026-12-09 (Fornicata: Giardia's genomes were all left out
+  against Metamonada's set);
 - the sequences of PR2, KSGP and SILVA: their records are linked to Eukore's by accession and their lineages given,
   never taken; EUKARYOME's reads of compromised quality, its bacterial and archaeal SSU and pseudogenes;
 - of a published read, what the audit finds is not its rRNA: vectors, adapters, barcodes, telomere repeats, DNA
@@ -118,7 +129,7 @@ published 18S, MIDORI2's genes) holds 328,262: 33,460 with a genome, 50,667 by r
 organelle genes alone, most of those a mitochondrial barcode gene.
 
 A package is plain TSV and gzipped FASTA with a `manifest.json` of checksums; its format is
-[docs/FORMAT.md](docs/FORMAT.md) (format 8). Every `.gz` file is BGZF (blocked gzip, since 2026-11-09): any gzip
+[docs/FORMAT.md](docs/FORMAT.md) (format 9). Every `.gz` file is BGZF (blocked gzip, since 2026-11-09): any gzip
 reader reads it, `bgzip -d -@` decompresses it on many threads.
 
 ```
@@ -180,6 +191,12 @@ What you may want, where it is in a package, and where it is described. The file
 | species known from organelle genes alone (a RefSeq organelle genome) | `species.tsv` | `source` = `organelle` | [FORMAT: organelle/](docs/FORMAT.md#organelle) |
 | **Genomes** | | | |
 | a genome's size, contiguity, GC, masking, telomeres, sketch | `metadata/assembly.tsv.gz`, `metadata/sketches.zip` | | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
+| the group or clade whose expected BUSCOs a genome's tier is measured against | `genomes.tsv` | `expected_clade`, `expected_loci`, `complete_expected`, `tier` | [FORMAT: genomes.tsv](docs/FORMAT.md#genomestsv) |
+| **Species left out or grouped** | | | |
+| species left out (crosses, fusants, hybrid cultivars; isolates that are another species' twins) and why | `metadata/species_dropped.tsv` | `reason`, `twin_name`, `median_identity` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
+| species whose copies are near-identical, and which to keep | `metadata/species_pairs.tsv` | `median_identity`, `reason`, `keep_name` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
+| groups of species a profiler (protal) may call as one, one kept name each; the package keeps each species | `metadata/species_groups.tsv` | `group`, `kept_name`, `role` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
+| contigs of a genome that are a bacterium's (left out of protal's sketch) | `metadata/prokaryote_contigs.tsv` | `accession`, `contig`, `release` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
 
 ## Get Eukore
 
@@ -424,6 +441,16 @@ package's typical use; `--read_low` keeps them), so its next numbers will differ
   what NCBI's, Open Tree's and EUKARYOME's taxonomies say and which to keep (`metadata/species_pairs.tsv`); and
   `--stage amend` (`tools/eukore.sh amend`), which gives a finished package of format 7 these files and protal's
   genome sketch in place, the genomes the prune deleted fetched again for the sketch.
+- **0.2.9, package format 9** (2026-12-09, not run on a full build yet): five fixes from protal's first full
+  benchmark (evalv0.1, on Eukore_2026.11): a clade below a group whose reference genomes hold under half of the
+  group's expected BUSCOs takes its own set (`genomes.tsv`'s `expected_clade`; Fornicata's genomes, Giardia's among
+  them, were all left out against Metamonada's set); crossed species (crosses, fusants, hybrid cultivars, two names
+  joined by "/") left out of every source, and isolate-named species twinned with another species dropped, the
+  same-species merge run first (`metadata/species_dropped.tsv`); groups of near-identical species with one kept name
+  for protal (99% within a genus, 99.5% across genera of one family, over 100 loci; `metadata/species_groups.tsv`,
+  the package's species not merged); and the prokaryote screen against GTDB r232's representatives beside r226's,
+  with a check of whole contigs of the sketched genomes (`metadata/prokaryote_contigs.tsv`, those contigs left out
+  of protal's sketch).
 - **Changes by format**: [docs/FORMAT.md](docs/FORMAT.md#changes). Format 6 (2026-11-09) brought the four confidence
   tiers, checked coding sequences, a Duplicated locus' copy chosen by lineage, the owner of a shared sequence, the
   18S checked to be a nucleus'.

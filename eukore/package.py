@@ -19,11 +19,13 @@ from . import store
 from . import util, versions
 from . import __version__
 
-FORMAT = 8
+FORMAT = 9
 # the formats a reader of this one takes (5 adds files and columns, and regroups supergroup; 6, since 2026-11-09, adds
 # columns and the confidence tier `unverified`, which format 5 counted as medium; 7, since 2026-11-14, adds columns,
-# records labelled above species, EUKARYOME's SSU set, the audit, organelle-only species and the EUKARYOME taxonomy)
-READABLE = (4, 5, 6, 7, 8)
+# records labelled above species, EUKARYOME's SSU set, the audit, organelle-only species and the EUKARYOME taxonomy;
+# 9, since 2026-12-09, adds genomes.tsv's expected_clade and metadata/species_dropped.tsv, species_groups.tsv and
+# prokaryote_contigs.tsv, and leaves out crossed species and isolate twins)
+READABLE = (4, 5, 6, 7, 8, 9)
 TIERS = ("high", "unverified", "medium", "low")  # confidence, best first (format 6; until then high, medium, low)
 LOCUS_SETS = ("busco", "markers")  # the loci's folders: BUSCO's, Eukore's own markers (markers.py; since 2026-11-07)
 MANIFEST = "manifest.json"
@@ -41,7 +43,9 @@ GENOME_COLUMNS = ("accession", "fetched", "species_taxid", "taxid", "organism", 
                   # clade's and the LCA of those clades (qc.cross_summary)
                   "genome_record", "foreign_copies", "foreign_source",
                   # since 2026-11-14 (tiers.py): its group's expected BUSCOs, its share of them whole, its tier
-                  "expected_loci", "complete_expected", "tier")
+                  "expected_loci", "complete_expected", "tier",
+                  # since 2026-12-09 (format 9): the group or clade whose expected set it took (tiers.clade_sets)
+                  "expected_clade")
 COPY_COLUMNS = ("accession", "locus", "status", "contig", "contig_length", "start", "end", "strand", "length",
                 "cds_length", "exons", "identity", "coverage", "hmm_score", "cutoff", "hmm_coverage", "copies",
                 "query", "rescued", "model", "protein_length", "window_class", "fcs", "own_species", "same_as", "length_check",
@@ -439,7 +443,7 @@ def genome_part(args):
 
 
 def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None, paralogs_of=None, progress=None,
-            searches=None, drop_poor=True, merges=None, screen=None, pairs=False):
+            searches=None, drop_poor=True, merges=None, screen=None, pairs=False, twins=False):
     """What the package holds of the BUSCO genes -> dict(genomes {accession: row}, copy_rows [COPY_COLUMNS dicts],
     taxids, cds and proteins {(accession, locus): sequence}, intron_rows (introns.of_copy's, accession and locus set),
     work and done (the genomes whose copies and features write reads from WORK/done), copy_count, swaps {accession:
@@ -464,7 +468,8 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
     window screened (copies.tsv's `prokaryote`, a flagged copy low) and the screen's rows returned (`screen_rows`,
     prokaryote_screen.COLUMNS, every copy whose window a GTDB genome shares a hash with); None: not screened (`-`).
     pairs (since 2026-11-28): the checks' identities of species pairs returned (`pair_identities`, `pair_loci`:
-    species_pairs.py's table)."""
+    species_pairs.py's table). twins (since 2026-12-09; with pairs): the isolate twins dropped (dropped.twins, in the
+    checks after their searches): their genomes, copies and rRNA rows left out, their rows returned (`twins`)."""
     from . import introns as introns_mod  # noqa: PLC0415
     kinds = kinds or {}
     merged_into = dict(merges.species) if merges else {}  # {isolate species: the named species}
@@ -544,7 +549,8 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
             statuses[r["accession"]][r["locus"]] = r["status"]
     busco = set().union(*(g.get("_searched") or () for g in reps.values())) - set(kinds)
     group_of = {a: groups_mod.group_of(ncbi, int(g["species_taxid"])) for a, g in reps.items()}
-    tiers_mod.assign(reps, statuses, group_of, busco)
+    clades_of = {a: groups_mod.below_group(ncbi, int(g["species_taxid"])) for a, g in reps.items()}  # since 2026-12-09
+    tiers_mod.assign(reps, statuses, group_of, busco, clades_of, ncbi.name.get)
     dropped = {a for a, g in reps.items() if g["tier"] in tiers_mod.DROPPED} if drop_poor else set()
     if dropped:
         copy_rows = [r for r in copy_rows if r["accession"] not in dropped]
@@ -580,8 +586,44 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
     merged_genomes = [a for a, sp in own_species.items() if sp in merges.species] if merged_into else []
     lengths = {(r["accession"], r["locus"]): int(r["protein_length"]) for r in copy_rows}
     pair_data = {} if pairs else None
+    # the isolate twins dropped in the checks, after their searches (since 2026-12-09; dropped.py): a species' genome
+    # ranked by genomes.rank (its assembly row, else its job's)
+    from .genomes import rank as genomes_rank  # noqa: PLC0415
+    twin_rows = []
+    rep_of = {int(g["species_taxid"]): a for a, g in genomes.items()
+              if g["representative"] == "t" and a not in merged_genomes}
+
+    def rank_of(sp):
+        acc = rep_of.get(int(sp))
+        job = job_map.get(acc, {})
+        return genomes_rank(by_accession.get(acc) or dict(accession=acc or "~", flags=job.get("flags") or (),
+                                                          size=job.get("size"), level=job.get("level")))
+
+    def drop(found):
+        from . import dropped as dropped_mod  # noqa: PLC0415
+        got = dropped_mod.twins(found["identities"].pairs(), found["loci"], lambda sp: ncbi.name.get(sp, str(sp)),
+                                rank_of)
+        twin_rows.extend(dict(r, accession=rep_of.get(r["taxid"], "-")) for r in got)
+        return {r["taxid"] for r in got}
     checks = qc.check(cds, {a: g["species_taxid"] for a, g in genomes.items()}, ncbi, vsearch, threads,
-                      {**lengths, **alt_length}, alt_cds, progress=progress, searches=searches, pairs=pair_data)
+                      {**lengths, **alt_length}, alt_cds, progress=progress, searches=searches, pairs=pair_data,
+                      drop=drop if pairs and twins else None)
+    gone = (pair_data or {}).get("dropped") or set()
+    if gone:  # the dropped twins' genomes and copies left out of the package
+        out_ = {a for a, g in genomes.items() if int(g["species_taxid"]) in gone}
+        copy_rows = [r for r in copy_rows if r["accession"] not in out_]
+        cds = {k: v for k, v in cds.items() if k[0] not in out_}
+        made = {k: v for k, v in made.items() if k[0] not in out_}
+        intron_rows = [i for i in intron_rows if i["accession"] not in out_]
+        alt_cds = {k: v for k, v in alt_cds.items() if k[0] not in out_}
+        alt_length = {k: v for k, v in alt_length.items() if k[0] not in out_}
+        for a in out_:
+            alt_contigs.pop(a, None)
+            rrna_rows.pop(a, None)
+            count -= genomes[a].get("loci") or 0
+            del genomes[a]
+        done = [a for a in done if a not in out_]
+        dropped = dropped - out_
     # the choice by lineage (since 2026-11-09; until then the best HMM score's copy, a contaminant's where it scored
     # best): a Duplicated locus whose copy's own-species verdict ranks below one of its other copies' (lineage_rank:
     # another clade's, or undecided where the other agrees with the lineage) takes that one, its row, coding sequence
@@ -679,7 +721,8 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
     return dict(genomes=genomes, copy_rows=copy_rows, taxids=taxids, cds=cds, proteins=proteins,
                 intron_rows=intron_rows, work=work, done=done, copy_count=count, swaps=dict(swaps),
                 rrna_rows=rrna_rows, dropped=sorted(dropped), screen_rows=screen_rows,
-                pair_identities=(pair_data or {}).get("identities"), pair_loci=(pair_data or {}).get("loci"))
+                pair_identities=(pair_data or {}).get("identities"), pair_loci=(pair_data or {}).get("loci"),
+                twins=twin_rows)
 
 
 def copy_row(r, accession, fcs, gaps):

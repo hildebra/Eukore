@@ -208,7 +208,7 @@ def verdict(sp, found, ncbi, cache, members, near=NEAR, foreign_id=FOREIGN_ID, r
 
 
 def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None, extra=None, progress=None,
-          searches=None, pairs=None):
+          searches=None, pairs=None, drop=None):
     """copies: {(accession, locus): coding sequence}; species_of: {accession: species taxid}; protein_length:
     {(accession, locus) or extra's key: length}; extra: {(accession, locus, k): coding sequence} checked against the
     copies but not among them (since 2026-11-09: a Duplicated locus' other copies, package.collect's choice by
@@ -217,7 +217,10 @@ def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None
     2026-11-11: hours of them said nothing), each locus weighing its copies squared. searches: dict(folder, helpers)
     (searched_loci; since 2026-11-11): each locus' search kept in the folder, shared with other nodes. pairs (since
     2026-11-28): a dict, given, filled with the species pairs' identities (`identities`: species_pairs.Identities of
-    the copies' hits) and each species' loci (`loci`: {species: set of loci}; species_pairs.py's table)."""
+    the copies' hits) and each species' loci (`loci`: {species: set of loci}; species_pairs.py's table). drop (since
+    2026-12-09; with pairs): a function of the filled pairs -> species taxids left out (dropped.twins): their copies are
+    then left out of everything after the searches, `out` holding none of their keys, the pairs measured without them
+    (pairs' `dropped`: those taxids)."""
     extra = extra or {}
     keys = list(copies) + list(extra)
     out = {k: dict(own_species="-", cross=None, same_as="-", length="ok", nearest_id=None, nearest_depth=None)
@@ -264,6 +267,32 @@ def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None
             for q, t, ident in hits:
                 if species(q) != species(t):
                     hits_of[locus].setdefault(q, []).append((ident, t))
+    if pairs is not None:  # the species pairs' identities and loci (since 2026-11-28: species_pairs.py)
+        from . import species_pairs  # noqa: PLC0415
+        pairs["identities"] = species_pairs.from_check(hits_of, species_of)
+        loci = collections.defaultdict(set)
+        for locus, seqs in by_locus.items():
+            for acc in seqs:
+                loci[int(species_of[acc])].add(locus)
+        pairs["loci"] = dict(loci)
+        # species dropped on their pairs (since 2026-12-09: dropped.twins, the isolate twins), after the searches: their
+        # copies left out of the lengths, the verdicts and the pairs, as if never searched (a search's hits among the
+        # others are the same)
+        gone = {int(s) for s in drop(pairs)} if drop else set()
+        pairs["dropped"] = gone
+        if gone:
+            def kept(name):
+                return int(species(name)) not in gone
+            for table in (by_locus, extra_of):
+                for locus in list(table):
+                    table[locus] = {n: s for n, s in table[locus].items() if kept(n)}
+            for locus in list(hits_of):
+                found = {q: [(i, t) for i, t in hits if kept(t)] for q, hits in hits_of[locus].items() if kept(q)}
+                hits_of[locus] = {q: hits for q, hits in found.items() if hits}
+            for k in [k for k in out if int(species_of[k[0]]) in gone]:
+                del out[k]
+            pairs["identities"] = species_pairs.from_check(hits_of, species_of)
+            pairs["loci"] = {sp: lo for sp, lo in pairs["loci"].items() if sp not in gone}
     for locus, seqs in by_locus.items():  # lengths: against the copy's relatives', else the locus'
         values = sorted(lengths[(a, locus)] for a in seqs)
         middle = values[len(values) // 2] if len(values) >= LOCUS_MIN else None
@@ -277,14 +306,6 @@ def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None
             else:
                 continue
             out[key]["length"] = "short" if n < lo * ref else "long" if n > hi * ref else "ok"
-    if pairs is not None:  # the species pairs' identities and loci (since 2026-11-28: species_pairs.py)
-        from . import species_pairs  # noqa: PLC0415
-        pairs["identities"] = species_pairs.from_check(hits_of, species_of)
-        loci = collections.defaultdict(set)
-        for locus, seqs in by_locus.items():
-            for acc in seqs:
-                loci[int(species_of[acc])].add(locus)
-        pairs["loci"] = dict(loci)
     if not vsearch:
         return out
     cache = {}

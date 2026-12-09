@@ -19,6 +19,33 @@ PLACEHOLDER = re.compile(r"^(uncultured|unidentified|unclassified|environmental)
 # unrelated assemblies in 2026-11, "Ascomycota sp." and "Bacillariophyta sp." others; a genus' "Fusarium sp." is that
 # genus' isolates and stays a species of the package, as does a named isolate ("Fusarium sp. FIESC_28")
 BARE_SP = re.compile(r"^(Candidatus )?\S+ sp\.$")
+# NCBI's name of a species it knows by an isolate alone: "<Genus> sp. <isolate>", a genus' bare "<Genus> sp.", or (since
+# 2026-12-09) "<Clade> gen. sp. <isolate>" (same_species.ISOLATE)
+ISOLATE = re.compile(r"^(?:Candidatus\s+)?\S+(?:\s+gen\.)?\s+sp\.(?:\s|$)")
+# Crossed taxa (since 2026-12-09, format 9; protal's benchmark evalv0.1 found "Bos indicus x Bos taurus", two yeasts'
+# fusants and hybrid cultivars in the package): each genome or record of one holds two species' DNA, and its reads are
+# its parents'. Left out of every source (dropped.py: the NCBI, model, EukProt, TOGA2 and TSA genomes, the rRNA records,
+# the organelle genes), each by the first of its kinds:
+# - cross: two names crossed, "A b x C d" (genomes.HYBRID until 2026-12-09, NCBI's genomes alone);
+# - fusant: a fusant of two species ("Saccharomyces cerevisiae/Schizosaccharomyces pombe fusant");
+# - hybrid_name: a "hybrid" ("Rosa hybrid cultivar", "Malus hybrid rootstock", "Ambystoma 'unisexual hybrid complex'");
+# - two_names: two names joined by "/" ("Leishmania cf. guyanensis/panamensis", "Rhinolophus inops/arcuatus": either
+#   of two species), not within an isolate's name ("Fusarium sp. FIESC/28").
+# A named hybrid species stays a species ("Genus x epithet": Fragaria x ananassa, Mentha x piperita, Saccharomyces x
+# bayanus; a nothogenus' "x Genus epithet"): its own lineage, its reads its own.
+CROSSED = (("cross", re.compile(r"^\S+\s+\S+.*\s[x×]\s")),
+           ("fusant", re.compile(r"\bfusants?\b", re.IGNORECASE)),
+           ("hybrid_name", re.compile(r"\bhybrids?\b", re.IGNORECASE)),
+           ("two_names", re.compile(r"\b[a-z]{3,}/[A-Za-z][a-z]{2,}")))
+
+
+def crossed(name):
+    """The kind of crossed taxon a name is (CROSSED), or None."""
+    name = name or ""
+    for kind, pattern in CROSSED:
+        if pattern.search(name) and not (kind == "two_names" and ISOLATE.match(name)):
+            return kind
+    return None
 
 
 class Ncbi:
@@ -120,6 +147,11 @@ class Ncbi:
         if PLACEHOLDER.search(name):
             return True
         return bool(BARE_SP.match(name)) and self.rank.get(self.parent.get(taxid)) not in ("genus", "subgenus")
+
+    def is_crossed(self, taxid):
+        """The kind of crossed taxon (CROSSED) a taxid's species is (NCBI gives a cross the rank species), or None. A
+        strain's own name is not read: its code may hold a "/"."""
+        return crossed(self.name.get(self.species_of(int(taxid)), ""))
 
     def write_subset(self, folder, taxids):
         """taxonomy/nodes.tsv, names.tsv and merged.tsv of every taxon on the lineages of `taxids`, with their synonyms,

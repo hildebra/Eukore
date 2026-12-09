@@ -8,7 +8,19 @@ BUSCOs found (Single, Duplicated or Fragmented) in EXPECTED_SHARE or more of its
 REFERENCE_LEVELS, else contigs of REFERENCE_CONTIG mean length; REFERENCE_MIN of them, else every BUSCO). A genome's
 `complete_expected` is the share of its group's expected BUSCOs it holds whole (Single or Duplicated).
 
-A representative genome's tier (genomes.tsv `tier`):
+A clade of its own (since 2026-12-09; protal's benchmark evalv0.1 found no Giardia in the package): a group may hold
+lineages whose losses its set does not show. Metamonada's set (74 BUSCOs in the 2026-11-17 build) is that of its
+parabasalids and Preaxostyla, which hold 54-83% of the 129 whole; every genome of Fornicata held 26-47% of the set,
+its chromosome-level ones too (Giardia duodenalis 40.5%, G. muris 37.8%, Spironucleus salmonicida 28.4%): all 11 were
+poor and their copies left out, so the package held no copy of Giardia, a common gut protist. Below its group (the NCBI
+clades between the group's clade in data/supergroups.tsv and the species: groups.below_group), a clade with
+REFERENCE_MIN reference genomes or more whose references hold a median under POOR of the set it would take (its
+group's, or a clade's above it that has a set of its own) has a set of its own: the BUSCOs found in EXPECTED_SHARE of
+its references, CLADE_SET_MIN of them at least. A genome takes the deepest such clade's set (genomes.tsv's
+`expected_clade` names it; the group's name where none). A clade whose whole genomes hold the set it would take keeps
+it: animals', plants' and most fungi's sets are their groups'.
+
+A representative genome's tier (genomes.tsv `tier`; "its group's" below: its group's or clade's set):
 - partial: NCBI's partial genome, or one small for its clade (genomes.SMALL), holding under POOR of its group's
   expected BUSCOs whole (or its group having none): a part of a genome (since 2026-11-15; until then whatever it held);
 - poor: under POOR of its group's expected BUSCOs whole: a fragment, a skim, or another organism's genome with a
@@ -44,6 +56,8 @@ DROPPED = ("poor", "partial", "contaminated")
 FOUND = ("Single", "Duplicated", "Fragmented")
 WHOLE = ("Single", "Duplicated")
 ALL = "all"  # the expected set of a group without REFERENCE_MIN references: every BUSCO
+CLADE_SET_MIN = 10  # a clade's own set holds so many BUSCOs at least (fewer: its references tell too little; since
+                    # 2026-12-09)
 
 
 def mean_contig(genome):
@@ -105,6 +119,46 @@ def complete_expected(statuses, expected):
     return sum(1 for l in expected if statuses.get(l) in WHOLE) / len(expected)
 
 
+def clade_sets(genomes, statuses, group_of, loci, sets, clades_of, name_of=None):
+    """Each representative's expected set and the clade it is of (module docstring: a clade of its own) -> ({accession:
+    (expected set, clade name)}, {clade name: its own set}). sets: expected_sets'; clades_of: {accession: the NCBI
+    clades below its group, the deepest last} (groups.below_group); name_of: a clade taxid -> its name (else the
+    taxid)."""
+    refs = collections.defaultdict(list)
+    for acc, g in genomes.items():
+        if is_reference(g):
+            for c in clades_of.get(acc) or ():
+                refs[c].append(acc)
+    own, median_of = {}, {}
+
+    def own_set(c):
+        if c not in own:
+            found = collections.Counter(l for a in refs[c] for l, s in statuses.get(a, {}).items()
+                                        if s in FOUND and l in loci)
+            got = frozenset(l for l, n in found.items() if n >= EXPECTED_SHARE * len(refs[c]))
+            own[c] = got if len(got) >= CLADE_SET_MIN else None
+        return own[c]
+
+    def median_share(c, expected, label):
+        key = (c, label)
+        if key not in median_of:
+            shares = sorted(complete_expected(statuses.get(a, {}), expected) or 0.0 for a in refs[c])
+            median_of[key] = shares[(len(shares) - 1) // 2]  # the lower median
+        return median_of[key]
+
+    out, named = {}, {}
+    for acc in genomes:
+        group = group_of.get(acc, "-")
+        expected, label = sets.get(group, sets[ALL]), group
+        for c in clades_of.get(acc) or ():
+            if len(refs[c]) < REFERENCE_MIN or median_share(c, expected, label) >= POOR or not own_set(c):
+                continue
+            expected, label = own[c], str(name_of(c) if name_of else c)
+            named[label] = expected
+        out[acc] = (expected, label)
+    return out, named
+
+
 def tier_of(genome, complete):
     """A representative genome's tier (module docstring) from its row and complete_expected."""
     flags = flags_of(genome)
@@ -125,17 +179,20 @@ def tier_of(genome, complete):
     return "genome"
 
 
-def assign(genomes, statuses, group_of, loci):
+def assign(genomes, statuses, group_of, loci, clades_of=None, name_of=None):
     """Each representative genome's expected set, complete_expected and tier, set in its row (`expected_loci`,
-    `complete_expected`, `tier`) -> {group: expected set}."""
+    `expected_clade`, `complete_expected`, `tier`) -> {group or clade: expected set}. clades_of, name_of: clade_sets'
+    (since 2026-12-09; without them every genome takes its group's set, as until then)."""
     sets = expected_sets(genomes, statuses, group_of, loci)
+    chosen, named = clade_sets(genomes, statuses, group_of, loci, sets, clades_of or {}, name_of)
     for acc, g in genomes.items():
-        expected = sets.get(group_of.get(acc, "-"), sets[ALL])
+        expected, label = chosen[acc]
         c = complete_expected(statuses.get(acc, {}), expected)
         g["expected_loci"] = len(expected)
+        g["expected_clade"] = label if label in sets or label in named else ALL
         g["complete_expected"] = "-" if c is None else f"{c:.3f}"
         g["tier"] = tier_of(g, c)
-    return sets
+    return {**sets, **named}
 
 
 # Eukore's own query proteins (since 2026-11-14): BUSCO's dataset holds few proteins of the divergent lineages (the

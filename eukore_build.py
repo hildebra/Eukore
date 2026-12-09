@@ -74,6 +74,7 @@ from eukore import versions  # noqa: E402
 from eukore import protal_sketch  # noqa: E402
 from eukore import same_species  # noqa: E402
 from eukore import amend as amend_mod, prokaryote_screen, species_pairs  # noqa: E402
+from eukore import dropped as dropped_mod, species_groups  # noqa: E402
 
 TAXDUMP_URL = "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump.tar.gz"
 TAXDUMP_AGE = 7 * 86400  # a taxdump this much older than the assembly tables is fetched again (fetch_sources)
@@ -242,13 +243,22 @@ def plan(opts, src_dir, ncbi):
     if swaps:
         say(f"TOGA2: {len(swaps)} species' genomes TOGA2's in place of NCBI's (contig N50 {genomes.TOGA2_BETTER:g} "
             f"times or more, {genomes.TOGA2_LENGTH:.0%} of its length or more)")
+    tsa_rows = []
     if not getattr(opts, "no_tsa", False):  # since 2026-11-07: transcriptomes of the species with no genome
-        tsa = genomes.tsa_jobs(ncbi, genomes.read_tsa(genomes.tsa_path(src_dir)), job_map, opts.inside)
+        tsa_rows = genomes.read_tsa(genomes.tsa_path(src_dir))
+        tsa = genomes.tsa_jobs(ncbi, tsa_rows, job_map, opts.inside)
         job_map.update(tsa)
         if tsa:
             say(f"TSA: {len(tsa)} species without a genome have a transcriptome (ENA's TSA sets)")
     say(f"genome set: {len(job_map)} genomes ({dict(genomes.why_counts(job_map.values()))}); "
         f"{sum(j['size'] or 0 for j in job_map.values()) / 1e9:.0f} Gb")
+    # the crossed species every source of genomes left out (since 2026-12-09; ncbi.crossed): the package stage's
+    # metadata/species_dropped.tsv (dropped.py)
+    opts.crossed = dropped_mod.crossed_species(ncbi, assemblies, toga2, tsa_rows, no_assembly, opts.inside)
+    if opts.crossed:
+        kinds = collections.Counter(ncbi.is_crossed(sp) for sp in opts.crossed)
+        say(f"genome set: {len(opts.crossed):,} crossed species left out ({dict(kinds)}; e.g. "
+            f"{'; '.join(ncbi.name.get(sp, str(sp)) for sp in sorted(opts.crossed)[:3])})")
     # a species' genome another assembly takes the place of (TOGA2's; NCBI's newer, after --refresh): its file
     # deleted once the new one is done, with --keep_gb (drop_superseded)
     changed = genomes.supersede(opts.work, job_map)
@@ -556,7 +566,8 @@ def amend_stage(opts):
             sys.exit(f"--stage amend: --protal {opts.protal}: no such program")
     if not opts.no_prokaryote_screen and not prokaryote_screen.has_sources(opts.sources):
         say(f"WARNING: no GTDB sketches in {prokaryote_screen.folder_of(opts.sources)}: --stage fetch fetches them "
-            "(or put prokaryote_screen.SKETCHES_URL there); the copies are not screened")
+            "(or put prokaryote_screen.RELEASES' sketches there; tools/gtdb_sketches.sh makes a release's sourmash "
+            "does not serve); the copies are not screened")
     started = time.time()
     amend_mod.run(package_dir, opts.work, opts.sources, ncbi, opts.genomes, binary,
                   dict(kmers=opts.protal_sketch_kmers, mb=opts.protal_sketch_mb, exponent=opts.protal_sketch_exponent),
@@ -574,28 +585,48 @@ def amend_stage(opts):
     return 0
 
 
-def protal_step(opts, collected, stages):
+def protal_step(opts, collected, stages, screen_state=None):
     """protal's genome sketch of the package's species (eukore/protal_sketch.py; since 2026-11-19), with --protal,
     before the prune deletes the genomes -> (a package writer putting it in as metadata/protal_sketch.bin, or None;
-    the manifest's inputs.protal_sketch, or None where the package holds none). A failure is said, never the build's
-    end."""
+    the manifest's inputs.protal_sketch, or None where the package holds none; the contig screen's rows, or None).
+    Since 2026-12-09 (format 9) the sketch's genomes' contigs are screened against the prokaryote screen's index
+    (screen_state: GTDB r226's and r232's representatives; prokaryote_screen.screen_all_contigs) first, the flagged
+    contigs left out of the sketch whole and listed in metadata/prokaryote_contigs.tsv. A failure is said, never the
+    build's end."""
     if not getattr(opts, "protal", None):
         say(f"protal sketch: none made (no --protal): the package holds no {protal_sketch.IN_PACKAGE}")
-        return None, None
+        return None, None, None
+    binary = shutil.which(opts.protal)
+    if not binary:
+        say(f"WARNING: --protal {opts.protal}: no such program: no protal sketch in the package")
+        return None, None, None
+    genome_file = functools.partial(genomes.genome_file, os.path.abspath(opts.genomes))
+    contig_rows = contigs = None
+    if screen_state:
+        with timed(stages, "prokaryote contig screen", opts):
+            try:
+                rows, _missing = protal_sketch.table_rows(collected["genomes"], genome_file,
+                                                          collected.get("dropped", ()))
+                contig_rows = prokaryote_screen.screen_all_contigs(opts.work, [(a, p) for _k, a, p in rows],
+                                                                   opts.sources, opts.threads, say)
+                contigs = prokaryote_screen.flagged_contigs(contig_rows) if contig_rows is not None else None
+            except Exception as e:  # noqa: BLE001  the sketch is made without it
+                say(f"WARNING: prokaryote contig screen failed ({type(e).__name__}: {e}): protal's sketch made with "
+                    "every contig")
+                contig_rows = contigs = None
+    else:
+        say("prokaryote contigs: no prokaryote screen (--no_prokaryote_screen, no GTDB sketches or no sourmash): "
+            "protal's sketch made with every contig")
     with timed(stages, "protal genome sketch", opts):
-        binary = shutil.which(opts.protal)
-        if not binary:
-            say(f"WARNING: --protal {opts.protal}: no such program: no protal sketch in the package")
-            return None, None
         try:
             path, about = protal_sketch.build(
-                binary, collected["genomes"], functools.partial(genomes.genome_file, os.path.abspath(opts.genomes)),
-                opts.work, opts.protal_sketch_kmers, opts.protal_sketch_mb, opts.threads, collected.get("dropped", ()),
-                say, opts.protal_sketch_exponent, memory=getattr(opts, "memory", None))
+                binary, collected["genomes"], genome_file, opts.work, opts.protal_sketch_kmers, opts.protal_sketch_mb,
+                opts.threads, collected.get("dropped", ()), say, opts.protal_sketch_exponent,
+                memory=getattr(opts, "memory", None), contigs=contigs)
         except Exception as e:  # noqa: BLE001  the package is written without it
             say(f"WARNING: protal sketch failed ({type(e).__name__}: {e}): no protal sketch in the package")
-            return None, None
-    return (functools.partial(protal_sketch.into_package, path) if path else None), about
+            return None, None, contig_rows
+    return (functools.partial(protal_sketch.into_package, path) if path else None), about, contig_rows
 
 
 def species_merge_step(opts, job_map, ncbi, stages):
@@ -2213,6 +2244,7 @@ def banner(opts, argv, whence):
     off = [what for what, flag in (("rescue pass", opts.no_rescue), ("transcriptomes", opts.no_tsa),
                                    ("tiara", opts.no_tiara), ("sketches", opts.no_sketches),
                                    ("same-species merge", getattr(opts, "no_species_merge", False)),
+                                   ("isolate twins' drop", getattr(opts, "keep_isolate_twins", False)),
                                    ("benchmarks", opts.no_benchmarks),
                                    ("intraspecific panel", not opts.intraspecific)) if flag]
     if off:
@@ -2374,6 +2406,12 @@ def _main(argv, held):
                    help="no species pairs table (default since 2026-11-28: the species whose copies are 98%% alike "
                         "or more, across genera, with the genomes' ANI and what NCBI's, Open Tree's and EUKARYOME's "
                         "taxonomies say of them; metadata/species_pairs.tsv, eukore/species_pairs.py)")
+    p.add_argument("--keep_isolate_twins", action="store_true",
+                   help="keep the isolate twins (default since 2026-12-09: an isolate-named species whose copies are "
+                        "98%% alike or more at the median over 64 shared loci or more to a named species' and that "
+                        "the same-species merge did not merge is left out, and of isolates twinned only with each "
+                        "other the best genome's kept; metadata/species_dropped.tsv, eukore/dropped.py; needs the "
+                        "species pairs)")
     p.add_argument("--amend_fetch", action="store_true",
                    help="with --stage amend: only fetch the package's genomes protal's sketch takes that are not in "
                         "--genomes (the prune deleted them), --downloads at a time, on a node with internet; then "
@@ -2915,7 +2953,18 @@ def _main(argv, held):
                                         searches=qc_searches(opts, "busco"),
                                         drop_poor=not opts.keep_poor_genomes, merges=merges,
                                         screen=src_dir if screen_state else None,
-                                        pairs=not opts.no_species_pairs)
+                                        pairs=not opts.no_species_pairs,
+                                        twins=not getattr(opts, "keep_isolate_twins", False))
+            # the species left out (since 2026-12-09; dropped.py): the crossed ones of the plan's sources, the isolate
+            # twins of the checks; their rRNA records and organelle genes are left out below
+            dropped = dropped_mod.Dropped(ncbi, getattr(opts, "crossed", None))
+            dropped.add_twins(collected.get("twins") or [])
+            if collected.get("twins"):
+                twin_counts = collections.Counter(r["reason"] for r in collected["twins"])
+                say(f"isolate twins: {sum(twin_counts.values()):,} isolate-named species dropped "
+                    f"({dict(twin_counts)}; e.g. "
+                    + "; ".join(f"{r['name']} ({r['median_identity']}% to {r['twin_name']})"
+                                for r in collected["twins"][:3]) + f"; {dropped_mod.TABLE})")
             unmerged = [r for r in merges.rows if r["rule"] == same_species.UNDONE]
             if unmerged:  # (`undone` is the plan's genomes not done)
                 say(f"same-species merge: {len(unmerged):,} merges undone, the named species' genome not done or its "
@@ -2955,6 +3004,8 @@ def _main(argv, held):
                     published_records, audited = published(opts, src_dir, ncbi)
                     # a merged species' records the named species' (since 2026-11-20), before their checks and types
                     records = merges.relabel(genome_rrna_records(opts, job_map, ncbi, collected) + published_records)
+                    # a dropped or crossed species' records left out (since 2026-12-09; dropped.py)
+                    records = dropped.records(records, "rrna_records")
                     # every record stays a record through the audit and the checks: the organelle step may begin
                     records_species["species"] = {int(r["species_taxid"]) for _n, _s, r in records}
                     records_known.set()
@@ -3065,7 +3116,7 @@ def _main(argv, held):
                 organelle += organelle_published(opts, src_dir, ncbi, chosen)
                 organelle += midori2_published(opts, ncbi, chosen, screened[0] if screened else None,
                                                screened[2] if screened and len(screened) > 2 else None)
-                organelle = merges.relabel(organelle)
+                organelle = dropped.records(merges.relabel(organelle), "organelle_genes")  # (dropped: since 2026-12-09)
                 organelle = organelle_mod.check(organelle, ncbi, vsearch, opts.threads,
                                                 progress=functools.partial(progress_of, opts, unit=""),
                                                 searches=qc_searches(opts, "organelle"))
@@ -3083,8 +3134,8 @@ def _main(argv, held):
         if extras:
             with timed(stages, "intraspecific barcode gap", opts):
                 # a merged species' panel assemblies the named species' (since 2026-11-20)
-                writers.append(intraspecific_writer(opts, ncbi, merges.jobs(extras), collected, records, organelle,
-                                                    vsearch))
+                writers.append(intraspecific_writer(opts, ncbi, dropped.jobs(merges.jobs(extras)), collected, records,
+                                                    organelle, vsearch))
         inputs = {"odb": odb_mod.state_of(src_dir), "taxdump_md5": util.md5(os.path.join(src_dir, "taxdump.tar.gz")),
                   "sources": {n: sources.state_of(src_dir, n).get("version")
                               for n in ("EUKARYOME", "EUKARYOME_SSU", "ROD", "UniVec")},
@@ -3111,6 +3162,15 @@ def _main(argv, held):
         inputs["species_merge"] = merges.about
         if merges.about.get("state") == "made":
             extra_tables.append((same_species.TABLE, same_species.COLUMNS, merges.rows))
+        # the species left out, and why (since 2026-12-09, format 9; dropped.py)
+        extra_tables.append((dropped_mod.TABLE, dropped_mod.COLUMNS, dropped.table()))
+        inputs["species_dropped"] = dict(dropped.summary(), twin_id=dropped_mod.TWIN_ID, twin_loci=dropped_mod.TWIN_LOCI,
+                                         isolate_twins="kept (--keep_isolate_twins)"
+                                         if getattr(opts, "keep_isolate_twins", False) or opts.no_species_pairs
+                                         else "dropped")
+        say(f"species dropped: {inputs['species_dropped']['by_reason']}, their "
+            f"{inputs['species_dropped']['rrna_records']:,} rRNA records and "
+            f"{inputs['species_dropped']['organelle_genes']:,} organelle genes left out ({dropped_mod.TABLE})")
         # the copies' prokaryote screen and the species pairs (since 2026-11-28, format 8): their tables and states
         group_of = amend_mod.supergroup_of(ncbi)
         if screen_state:
@@ -3128,21 +3188,41 @@ def _main(argv, held):
                 "them not flagged")
         else:
             inputs["prokaryote_screen"] = None
-        inputs["species_pairs"] = None
+        inputs["species_pairs"] = inputs["species_groups"] = None
         if collected.get("pair_identities") is not None:
             with timed(stages, "species pairs", opts):
                 pair_rows = pairs_of(opts, src_dir, ncbi, collected, tree)
+                # protal's groups of species, one kept name each (since 2026-12-09, format 9; species_groups.py): the
+                # pairs' `keep` follows them; the package's species are not merged
+                info = {int(g["species_taxid"]): dict(accession=a, fetched=g.get("fetched"), tier=g.get("tier"),
+                                                      type_material=g.get("type_material"), loci=g.get("loci"))
+                        for a, g in collected["genomes"].items() if g.get("representative") == "t"}
+                model = {int(j["species_taxid"]) for j in job_map.values() if j["why"][0] == "model"}
+                group_rows = species_groups.groups(pair_rows, info, model)
+                species_groups.harmonize(pair_rows, group_rows, info)
             extra_tables.append((species_pairs.TABLE, species_pairs.COLUMNS, pair_rows))
             inputs["species_pairs"] = dict(rules=amend_mod.rules(), **species_pairs.summary(pair_rows, group_of))
+            extra_tables.append((species_groups.TABLE, species_groups.COLUMNS, group_rows))
+            inputs["species_groups"] = species_groups.summary(group_rows)
+            say(f"species groups (protal's): {inputs['species_groups']['groups']:,} groups of "
+                f"{inputs['species_groups']['species']:,} species, {inputs['species_groups']['across_genera']:,} "
+                f"across genera; largest {', '.join(inputs['species_groups']['largest'])} ({species_groups.TABLE})")
         # every genome is called and extracted: the kept ones cut back to the budget, then the package names those kept
         firsts = {a for r in species.read_table() for a in species.accessions(r)}
         annotate_pass(opts, job_map, may_fetch="fetch" in opts.stages)
         # (the assembly metadata: described before the copies' collection since 2026-11-20: the merge reads the
         # sketches)
         # protal's genome sketch of the species (since 2026-11-19, --protal): before the prune, the genomes there
-        sketch_writer, inputs["protal_sketch"] = protal_step(opts, collected, stages)
+        sketch_writer, inputs["protal_sketch"], contig_rows = protal_step(opts, collected, stages, screen_state)
         if sketch_writer is not None:
             writers.append(sketch_writer)
+        # the sketch genomes' contigs a GTDB genome holds (since 2026-12-09, format 9): the flagged left out of it
+        inputs["prokaryote_contigs"] = None
+        if contig_rows is not None:
+            extra_tables.append((prokaryote_screen.CONTIG_TABLE, prokaryote_screen.CONTIG_COLUMNS, contig_rows))
+            inputs["prokaryote_contigs"] = dict(table=prokaryote_screen.CONTIG_TABLE,
+                                                gtdb_release=(screen_state or {}).get("gtdb_release"),
+                                                **prokaryote_screen.contig_summary(contig_rows))
         drop_superseded(opts, job_map)
         # without --keep_gb, every genome kept (since 2026-11-08; the manifest written all the same)
         with genomes.cached_summaries():  # its done genomes read READ_THREADS at once (since 2026-11-11: one by one)
@@ -3172,6 +3252,8 @@ def _main(argv, held):
             fates = genomes.fates(ncbi, assemblies, job_map, opts.inside if wanted is not None else None)
             for sp in merges.species:  # chosen, then merged into a named species (since 2026-11-20)
                 fates[sp] = same_species.FATE
+            for r in collected.get("twins") or ():  # chosen, then dropped as an isolate's twin (since 2026-12-09)
+                fates[int(r["taxid"])] = dropped_mod.FATE
         hook = None if opts.no_benchmarks else functools.partial(
             measure, opts=opts, src_dir=src_dir, ncbi=ncbi, collected=collected, vsearch=vsearch, stages=stages,
             fates=fates, references=references)

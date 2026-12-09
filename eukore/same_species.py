@@ -72,7 +72,7 @@ import zlib
 
 import numpy as np
 
-from . import store, util
+from . import ncbi as ncbi_mod, store, util
 
 K = 31                 # the sketches' k compared (metadata.SKETCH_PARAMS: k 21 and 31)
 ANI_MIN = 0.95         # the species boundary: max-containment ANI
@@ -93,8 +93,9 @@ UNDONE = "review: target left out"
 RULES = (MERGED, NAMED_PAIR, HYBRID, ISOLATE_PAIR, PARTIAL, UNDONE)
 NOT_GENOMES = ("tsa", "no_assembly")  # a transcriptome, EukProt's records: not compared
 # NCBI's name of a species it knows by an isolate alone: "<Genus> sp. <isolate>", or a genus' bare "<Genus> sp." (a
-# bare "sp." above the genus is a placeholder, never a species of the package: ncbi.BARE_SP)
-ISOLATE = re.compile(r"^(?:Candidatus\s+)?\S+\s+sp\.(?:\s|$)")
+# bare "sp." above the genus is a placeholder, never a species of the package: ncbi.BARE_SP); since 2026-12-09 ncbi.py's,
+# "<Clade> gen. sp. <isolate>" too
+ISOLATE = ncbi_mod.ISOLATE
 # a hybrid's name: an " x " (or "×") between two names ("Saccharomyces x bayanus", "Fragaria x ananassa"), or a
 # nothogenus' "× Genus"
 HYBRID_NAME = re.compile(r"(?:^|\s)[x×]\s")
