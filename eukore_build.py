@@ -2568,7 +2568,10 @@ def _main(argv, held):
     warning = None  # said after the banner
     if opts.scratch:  # checked now, not after the minutes of planning (since 2026-11-08)
         why = scratch_problem(opts.scratch)
-        if why and opts.stages == ("fetch",):  # its .part files beside the genomes then, as without --local_tmp
+        # a download job (the fetch stage; since 2026-12-09 --stage amend --amend_fetch too, the job before a final
+        # job with --protal, which died here on a download node SLURM names a local scratch for that the job did not
+        # ask for): its .part files beside the genomes then, as without --local_tmp
+        if why and (opts.stages == ("fetch",) or (opts.stages == ("amend",) and opts.amend_fetch)):
             warning = f"WARNING: --local_tmp {why}: the .part files beside the genomes instead"
             opts.scratch = None
         elif why:  # the process stage's temporary files would load WORK's file system: stop

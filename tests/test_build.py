@@ -388,6 +388,16 @@ class ResumeTest(unittest.TestCase):
                         contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(RuntimeError):
                     eukore_build.main(args + ["--stage", "fetch"])
                 self.assertIn("WARNING: --local_tmp", out.getvalue())
+                # the download job before a final job with --protal (--stage amend --amend_fetch) too, since
+                # 2026-12-09 (it died on such a node), the downloads without it; an amendment itself still stops
+                with mock.patch.object(eukore_build, "amend_stage", side_effect=RuntimeError("amended")) as amend, \
+                        contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(RuntimeError):
+                    eukore_build.main(args + ["--stage", "amend", "--amend_fetch"])
+                self.assertIn("WARNING: --local_tmp", out.getvalue())
+                self.assertIsNone(amend.call_args[0][0].scratch)
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                    eukore_build.main(args + ["--stage", "amend"])
+                self.assertIn("--local_tmp", err.getvalue())
             finally:
                 os.chmod(locked, 0o700)
 
