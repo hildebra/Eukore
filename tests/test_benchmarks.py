@@ -12,6 +12,7 @@ import os
 import sys
 import tarfile
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -58,6 +59,55 @@ class HelpersTest(unittest.TestCase):
         # a EUKARYOME read labelled by its genus alone is no species' (its genus' taxid its species_taxid)
         genus = dict(rows[1], record="g", species_taxid="4930", label_from="eukaryome_genus")
         self.assertNotIn("g", benchmarks.best_ssu(rows + [genus]))
+
+    def test_other_markers_searched_at_once(self):
+        # since 2026-12-09 the markers beyond the BUSCOs are one check's: each its nearest other species as its own
+        # check found, each search kept under the name it had; a marker whose record names another species' record
+        # (lactis' COX1 named as cerevisiae's operon) checked apart
+        import random  # noqa: PLC0415
+        from eukore import qc  # noqa: PLC0415
+        rng = random.Random(5)
+        operon, cox1 = ("".join(rng.choice("ACGT") for _ in range(n)) for n in (3500, 600))
+
+        def mutated(seq, step):  # every step-th base changed
+            return "".join(("C" if b == "A" else "A") if i % step == step // 2 else b for i, b in enumerate(seq))
+        regions = "18S:0-1800,ITS1:1800-2000,5.8S:2000-2160,ITS2:2160-2400,28S:2400-3500"
+        records = [("r1", "rDNA", 4932, regions, operon), ("r2", "rDNA", 27291, regions, mutated(operon, 200)),
+                   ("r3", "rDNA", 28985, regions, mutated(operon, 12)),
+                   ("r4", "18S", 5476, "-", mutated(operon, 15)[:1800])]
+        genes = [("m1", "COX1", 4932, cox1), ("m2", "COX1", 27291, mutated(cox1, 100)), ("r1", "COX1", 28985,
+                 mutated(cox1, 10)), ("p1", "rbcL", 4932, cox1)]  # one species' rbcL: not measured
+        with tempfile.TemporaryDirectory() as tmp:
+            for sub in ("rrna", "organelle"):
+                os.makedirs(os.path.join(tmp, sub))
+            with open(os.path.join(tmp, "rrna", "records.tsv"), "w") as fh:
+                fh.write("record\tkind\tspecies_taxid\tregions\tlength\tconfidence\tsource\n")
+                fh.writelines(f"{r}\t{k}\t{sp}\t{reg}\t{len(s)}\thigh\tgenome\n" for r, k, sp, reg, s in records)
+            with gzip.open(os.path.join(tmp, "rrna", "records.fna.gz"), "wt") as fh:
+                fh.writelines(f">{r}\n{s}\n" for r, _k, _sp, _reg, s in records)
+            with open(os.path.join(tmp, "organelle", "genes.tsv"), "w") as fh:
+                fh.write("record\tgene\tspecies_taxid\tlength\tpartial\n")
+                fh.writelines(f"{r}\t{g}\t{sp}\t{len(s)}\tf\n" for r, g, sp, s in genes)
+            with gzip.open(os.path.join(tmp, "organelle", "cds.fna.gz"), "wt") as fh:
+                fh.writelines(f">{r}\n{s}\n" for r, _g, _sp, s in genes)
+            ncbi = ncbi_mod.Ncbi(fx.taxdump(os.path.join(tmp, "taxdump.tar.gz")))
+            vsearch, groups = fx.vsearch(tmp), {4932: "Fungi"}
+            said = []
+            got = benchmarks.other_markers(tmp, ncbi, vsearch, 1, searches=dict(folder=os.path.join(tmp, "at_once"),
+                                                                                prune=False), log=said.append,
+                                           groups=groups)
+            self.assertEqual(list(got), ["18S", "ITS", "28S D1-D2", "COX1"])
+            self.assertEqual((len(got["18S"]), got["18S"][0][0], got["18S"][0][2]), (4, 99.5, "Fungi"))
+            self.assertEqual([t.split(":")[1] for t in said if "resolution:" in t],
+                             [" 18S resolution", " 18S resolution", " ITS resolution", " 28S D1-D2 resolution",
+                              " COX1 resolution"])  # the 18S' read and searched; each marker's line
+            for m, (species_of, seqs) in benchmarks.marker_sequences(tmp).items():
+                checks = qc.check(seqs, species_of, ncbi, vsearch, 1, searches=dict(folder=os.path.join(tmp, "apart"),
+                                                                                   prune=False))
+                self.assertEqual(got[m], [(c["nearest_id"], c["nearest_depth"], groups.get(species_of[n], "-"))
+                                          for (n, _m), c in checks.items()])
+            self.assertEqual(sorted(os.listdir(os.path.join(tmp, "at_once"))),
+                             sorted(os.listdir(os.path.join(tmp, "apart"))))
 
     def test_reads_simulated_and_their_hits(self):
         # genome reads from anywhere, each within its contig (bisect over the contigs' ends), in random order: the
@@ -136,11 +186,28 @@ class PackageTest(unittest.TestCase):
 
             def measure(part):
                 return benchmarks.run(part, ncbi, root, vsearch, 1, work, nearest, [("a step", 2.0)], log=lambda t: 0)
+
+            def extra(part):  # a file written before the benchmarks
+                with open(os.path.join(part, "extra.txt"), "w") as fh:
+                    fh.write("a")
+
+            def described(part, rows):  # the metadata's stand-in, beside the benchmarks (since 2026-12-09)
+                time.sleep(0.2)  # the early MD5s taken by now
+                with open(os.path.join(part, "described.txt"), "w") as fh:
+                    fh.write("described\n")
+                with open(os.path.join(part, "extra.txt"), "w") as fh:  # a file changed after its early MD5
+                    fh.write("bb")
+                return {"genomes": len(rows)}
             out = package.write(os.path.join(tmp, "out", "Eukore_2026.11"), "2026.11", ncbi, collected, loci,
-                                before_manifest=measure)
-            self.assertIsNone(package.check(out, deep=True))
+                                before_manifest=measure, metadata=described, writers=[extra])
+            self.assertIsNone(package.check(out, deep=True))  # every file's MD5 its manifest's
             with open(os.path.join(out, "manifest.json")) as fh:
                 manifest = json.load(fh)
+            self.assertEqual(set(manifest["files"]) | {"manifest.json"},
+                             {os.path.relpath(os.path.join(d, n), out).replace(os.sep, "/")
+                              for d, _s, names in os.walk(out) for n in names})
+            self.assertEqual((manifest["files"]["extra.txt"][0], manifest["counts"]["metadata"]),
+                             (2, {"genomes": len(collected["genomes"])}))
             self.assertIn("benchmarks/completeness.tsv", manifest["files"])
             self.assertEqual(manifest["benchmarks"]["completeness"]["median"], 0.667)
             folder = os.path.join(out, "benchmarks")

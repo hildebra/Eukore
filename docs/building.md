@@ -251,7 +251,8 @@ each at least) against all its copies, as the rRNA searches are: a query's hits 
 so the verdicts are the same, but no node holds a large locus alone (the 2026-11 build's final job waited 1 h 27 m
 at 0 cores for one BUSCO locus a helper held, and 3 h 36 m for the benchmarks' one 18S resolution search). The
 loci's kept searches are made again once, in parts. The benchmarks' searches share `WORK/qc/benchmarks/` without
-removing each other's (until then each removed the one before, and a rerun searched every marker again).
+removing each other's (until then each removed the one before, and a rerun searched every marker again); since
+2026-12-09 their markers' searches are submitted together, as one check's, each kept under the name it had.
 
 **The helpers at the search with the fewest parts left** (since 2026-11-17). A helper takes its next part from the
 folder with the fewest parts left that no node holds, and looks at the folders again every 15 seconds. Until then it
@@ -574,7 +575,13 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
     reports and notes stay. Since 2026-12-09 the prune runs beside the reference labels, the files' sizes and done
     genomes looked at 16 at once (until then one after another before them: the 2026-11-17 build's ~33,000 genomes
     in 14 minutes);
-  - writes `OUT/Eukore_<version>/`, with its benchmarks ([benchmarks.md](benchmarks.md)).
+  - writes `OUT/Eukore_<version>/`, with its benchmarks ([benchmarks.md](benchmarks.md)). Since 2026-12-09 the
+    assemblies' metadata (`metadata/`, `organelle/molecules.fna.gz`) is written beside the benchmarks, the files' MD5s
+    are taken meanwhile (4 at once), and the benchmarks' parts that need none of each other's results run at once:
+    the BUSCOs', the other markers' resolution (the 18S, ITS, 28S D1-D2, COX1, rbcL and matK searches, submitted
+    together) and the tables of the package alone. Until then each ran after the other: the 2026-11-17 build's write
+    took 56 minutes, 25 of them its benchmarks (12 the markers' searches, one after another) and 7 the MD5s. The
+    package written is the same.
 
 ### Options
 

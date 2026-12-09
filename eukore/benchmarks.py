@@ -34,6 +34,7 @@ A benchmark whose inputs are missing (BUSCO's dataset, vsearch, the work folder)
 
 import argparse
 import collections
+import concurrent.futures
 import functools
 import json
 import os
@@ -219,14 +220,34 @@ def orthodb_row(acc, species_taxid, locus, call, cds, references, ncbi, held=Non
     return row
 
 
-def held_out_calls(work, acc, rank=None):
-    """A genome's held-out calls (WORK/done/<accession>/held_out.tsv; or, rank given, its clade hold-out's at that rank,
-    held_out_<rank>.tsv) -> {locus: its row (status, query, cds; contig, start, end and rescued since a later run)},
-    None without."""
-    folder, name = genomes_mod.done_dir(work, acc) if work else None, genomes_mod.held_out_file(rank)
-    if not folder or not store.has(folder, name):
+HELD_OUT_FILES = ("done.json", genomes_mod.held_out_file()) + tuple(genomes_mod.held_out_file(r)
+                                                                    for r in genomes_mod.HELD_OUT_RANKS)
+
+
+def done_files(work, acc, names=HELD_OUT_FILES):
+    """A done genome's files of these names read in one look -> {name: its bytes, or None}, None where it has no
+    results (store.members: since 2026-12-09 the benchmarks' reads of the done genomes, many at once, and none through
+    genomes' cache of a pass, cached_summaries, which is the whole process' and the package's metadata, written beside
+    the benchmarks, has its own)."""
+    return store.members(genomes_mod.done_dir(work, acc), names) if work else None
+
+
+def done_summary(files):
+    """done.json of a genome's files (done_files') as a dict, None without."""
+    try:
+        return json.loads(store.decoded("done.json", (files or {}).get("done.json")) or "")
+    except ValueError:
         return None
-    return {r["locus"]: r for r in store.table(folder, name)}
+
+
+def held_out_calls(work, acc, rank=None, files=None):
+    """A genome's held-out calls (WORK/done/<accession>/held_out.tsv; or, rank given, its clade hold-out's at that rank,
+    held_out_<rank>.tsv; files: its done_files', read here where not given) -> {locus: its row (status, query, cds;
+    contig, start, end and rescued since a later run)}, None without."""
+    name = genomes_mod.held_out_file(rank)
+    files = done_files(work, acc, (name,)) if files is None else files
+    data = (files or {}).get(name)
+    return None if data is None else {r["locus"]: r for r in store.table_of(store.decoded(name, data))}
 
 
 HOLDOUT_LEVELS = ("species",) + genomes_mod.HELD_OUT_RANKS
@@ -235,16 +256,17 @@ HOLDOUT_COLUMNS = ("accession", "species_taxid", "name", "supergroup", "level", 
                    "concordant", "similar", "discordant", "missed", "same_gene", "span_90")
 
 
-def clade_levels(work, acc):
+def clade_levels(work, acc, files=None):
     """A dataset species' genome's held-out calls at each level (since 2026-11-09: its species', then its genus',
     family's, order's left out; genomes.clade_held_out) -> {level: (calls (held_out_calls'), record (left_out, nearest:
-    the depth its lineage shares with the nearest dataset species kept))}, {} without."""
-    summary = genomes_mod.done_summary(work, acc) if work else None
-    held = (summary or {}).get("held_out")
+    the depth its lineage shares with the nearest dataset species kept))}, {} without. files: its done_files', read
+    here where not given."""
+    files = done_files(work, acc) if files is None else files
+    held = (done_summary(files) or {}).get("held_out")
     out = {}
     if not held:
         return out
-    calls = held_out_calls(work, acc)
+    calls = held_out_calls(work, acc, files=files)
     if calls:
         out["species"] = (calls, dict(left_out=len(held.get("left_out") or ()), nearest=held.get("nearest")))
     for rank in genomes_mod.HELD_OUT_RANKS:
@@ -252,7 +274,7 @@ def clade_levels(work, acc):
         if not rec or rec.get("no_taxon"):
             continue
         source = rec.get("same_as") or rank
-        calls = held_out_calls(work, acc, None if source == "species" else source)
+        calls = held_out_calls(work, acc, None if source == "species" else source, files)
         if calls:
             out[rank] = (calls, rec)
     return out
@@ -396,56 +418,45 @@ def resolution_hist(by_marker):
 SSU_TYPICAL = 2600
 
 
-def best_ssu(records):
-    """Each species' best rRNA record for its 18S (records: records.tsv's rows) -> {record: (species, 18S start, end)}:
-    the most confident, then a genome's, then one of SSU_TYPICAL bases or fewer, then the longest 18S of SSU_MIN bases
-    or more. A record labelled by its genus alone (EUKARYOME's) is no species' (until 2026-11-06 the genus was a
-    "species", the nearest of its own)."""
-    best = {}
+def confidence_rank(r):
+    return TIERS.index(r["confidence"]) if r.get("confidence") in TIERS else len(TIERS)
+
+
+def ssu_choice(r):
+    """best_ssu's look at a records.tsv row -> (its key, its 18S span), or None: the most confident, then a genome's,
+    then one of SSU_TYPICAL bases or fewer, then the longest 18S of SSU_MIN bases or more. A record labelled by its
+    genus alone (EUKARYOME's) is no species' (until 2026-11-06 the genus was a "species", the nearest of its own)."""
+    # a record labelled by its genus or above (format 7: EUKARYOME's, labelled at their family too)
+    if r.get("label_from", "").endswith(("_genus", "_upward")):
+        return None
+    if r["kind"] == "18S":
+        span = (0, int(r["length"]))
+    else:
+        span = next(((a, b) for n, a, b in rrna.parse_regions(r["regions"]) or () if n == "18S"), None)
+    if not span or span[1] - span[0] < SSU_MIN:
+        return None
+    return (confidence_rank(r), r["source"] not in ("genome", "curated_unit"), span[1] - span[0] > SSU_TYPICAL,
+            -(span[1] - span[0]), r["record"]), span
+
+
+def best_records(records, markers):
+    """Each species' best rRNA record of each marker (the 18S: ssu_choice; a region of REGION_MIN: region_choice) in
+    one pass over records (records.tsv's rows) -> {marker: {record: (species, start, end)}}."""
+    best = {m: {} for m in markers}
     for r in records:
-        # a record labelled by its genus or above (format 7: EUKARYOME's, labelled at their family too)
-        if r.get("label_from", "").endswith(("_genus", "_upward")):
-            continue
-        if r["kind"] == "18S":
-            span = (0, int(r["length"]))
-        else:
-            span = next(((a, b) for n, a, b in rrna.parse_regions(r["regions"]) or () if n == "18S"), None)
-        if not span or span[1] - span[0] < SSU_MIN:
-            continue
-        key = (TIERS.index(r["confidence"]) if r.get("confidence") in TIERS else len(TIERS),
-               r["source"] not in ("genome", "curated_unit"), span[1] - span[0] > SSU_TYPICAL, -(span[1] - span[0]),
-               r["record"])
-        sp = r["species_taxid"]
-        if sp not in best or key < best[sp][0]:
-            best[sp] = (key, r["record"], span)
-    return {rec: (int(sp), a, b) for sp, (_k, rec, (a, b)) in best.items()}
+        for m in markers:
+            got = ssu_choice(r) if m == "18S" else region_choice(r, m)
+            if got:
+                sp = r["species_taxid"]
+                if sp not in best[m] or got[0] < best[m][sp][0]:
+                    best[m][sp] = (got[0], r["record"], got[1])
+    return {m: {rec: (int(sp), a, b) for sp, (_k, rec, (a, b)) in b.items()} for m, b in best.items()}
 
 
-def ssu_nearest(folder, ncbi, vsearch, threads, progress=None, searches=None, log=None, groups=None):
-    """[(identity, depth, group)] of each species' best 18S against the other species' (qc.check's search). progress,
-    searches: qc.check's (since 2026-11-14: the search reported, kept in the WORK and shared with the helpers); log:
-    each step's time; groups: {species taxid: its group} (since 2026-11-15, resolution_hist's; `-` without)."""
-    began = time.time()
-    chosen = best_ssu(rows_of(os.path.join(folder, "rrna", "records.tsv")))
-    if len(chosen) < 2:
-        return []
-    seqs = {}
-    for name, seq in odb_mod.read_fasta(os.path.join(folder, "rrna", "records.fna.gz")):
-        if name in chosen:
-            _sp, a, b = chosen[name]
-            seqs[(name, "18S")] = seq[a:b]
-    if log:
-        lengths = sorted(len(s) for s in seqs.values())
-        log(f"benchmarks: 18S resolution: {len(seqs):,} species' 18S read (median {lengths[len(lengths) // 2]:,} "
-            f"bases, {sum(n > SSU_TYPICAL for n in lengths):,} over {SSU_TYPICAL:,}); "
-            f"{util.duration(time.time() - began)}")
-    began = time.time()
-    checks = qc.check(seqs, {name: chosen[name][0] for name, _l in seqs}, ncbi, vsearch, threads, progress=progress,
-                      searches=searches)
-    if log:
-        log(f"benchmarks: 18S resolution: searched and judged in {util.duration(time.time() - began)}")
-    return [(c["nearest_id"], c["nearest_depth"], (groups or {}).get(chosen[name][0], "-"))
-            for (name, _what), c in checks.items()]
+def best_ssu(records):
+    """Each species' best rRNA record for its 18S (records: records.tsv's rows; ssu_choice) -> {record: (species, 18S
+    start, end)}."""
+    return best_records(records, ("18S",))["18S"]
 
 
 # Further markers' resolution (since 2026-11-14: the 2026-11 build's resolution.tsv held the BUSCOs, Eukore's nine loci
@@ -456,6 +467,7 @@ D1D2_BASES = 900
 REGION_MIN = {"ITS": 300, "28S D1-D2": D1D2_BASES}
 ORGANELLE_MARKERS = ("COX1", "rbcL", "matK")
 ORGANELLE_MIN = 400
+OTHER_MARKERS = ("18S",) + tuple(REGION_MIN) + ORGANELLE_MARKERS  # resolution.tsv's beyond the BUSCOs, in its order
 
 
 def region_span(r, region):
@@ -468,59 +480,88 @@ def region_span(r, region):
     return None
 
 
-def region_nearest(folder, ncbi, vsearch, threads, region, progress=None, searches=None, log=None, groups=None):
-    """[(identity, depth, group)] of each species' best record of a region (region_span) against the other
-    species'."""
-    best = {}
-    for r in rows_of(os.path.join(folder, "rrna", "records.tsv")):
-        if r.get("label_from") == "eukaryome_genus" or r["kind"] != "rDNA":
-            continue
-        span = region_span(r, region)
-        if not span or span[1] - span[0] < REGION_MIN[region]:
-            continue
-        key = (TIERS.index(r["confidence"]) if r.get("confidence") in TIERS else len(TIERS),
-               r["source"] not in ("genome", "curated_unit"), -(span[1] - span[0]), r["record"])
-        if r["species_taxid"] not in best or key < best[r["species_taxid"]][0]:
-            best[r["species_taxid"]] = (key, r["record"], span)
-    chosen = {rec: (int(sp), a, b) for sp, (_k, rec, (a, b)) in best.items()}
-    if len(chosen) < 2:
-        return []
-    seqs = {(name, region): seq[a:b] for name, seq in odb_mod.read_fasta(os.path.join(folder, "rrna", "records.fna.gz"))
-            if name in chosen for _sp, a, b in [chosen[name]]}
-    return nearest_of(seqs, {name: chosen[name][0] for name, _l in seqs}, ncbi, vsearch, threads, region, progress,
-                      searches, log, groups)
+def region_choice(r, region):
+    """A records.tsv row's look as a species' record of a region (region_span) -> (its key, its span), or None: a
+    whole operon's (rDNA), the most confident, then a genome's, then the longest span."""
+    if r.get("label_from") == "eukaryome_genus" or r["kind"] != "rDNA":
+        return None
+    span = region_span(r, region)
+    if not span or span[1] - span[0] < REGION_MIN[region]:
+        return None
+    return (confidence_rank(r), r["source"] not in ("genome", "curated_unit"), -(span[1] - span[0]), r["record"]), span
 
 
-def organelle_nearest(folder, ncbi, vsearch, threads, gene, progress=None, searches=None, log=None, groups=None):
-    """[(identity, depth, group)] of each species' organelle gene's coding sequence (organelle/cds.fna.gz; the longest
-    whole one) against the other species'."""
-    best = {}
-    for r in rows_of(os.path.join(folder, "organelle", "genes.tsv")):
-        if r["gene"] != gene or r.get("partial") == "t":
-            continue
-        length = int(r["length"]) if r.get("length", "").isdigit() else 0
-        if r["species_taxid"] not in best or length > best[r["species_taxid"]][0]:
-            best[r["species_taxid"]] = (length, r["record"])
-    chosen = {rec: int(sp) for sp, (_n, rec) in best.items()}
-    path = os.path.join(folder, "organelle", "cds.fna.gz")
-    seqs = {(name, gene): seq for name, seq in (odb_mod.read_fasta(path) if os.path.isfile(path) else ())
-            if name in chosen and len(seq) >= ORGANELLE_MIN}
-    return nearest_of(seqs, {name: chosen[name] for name, _g in seqs}, ncbi, vsearch, threads, gene, progress,
-                      searches, log, groups)
-
-
-def nearest_of(seqs, species_of, ncbi, vsearch, threads, what, progress=None, searches=None, log=None, groups=None):
-    """qc.check's nearest other species of each sequence -> [(identity, depth, group)] (groups: {species taxid: its
-    group}; `-` without); [] for fewer than two."""
-    if len(seqs) < 2:
-        return []
+def marker_sequences(folder, log=None):
+    """Each species' best sequence of the markers of OTHER_MARKERS: its best rRNA record's 18S, ITS and 28S D1-D2
+    (best_records), its longest whole organelle gene's coding sequence (organelle/genes.tsv, cds.fna.gz) -> {marker:
+    ({record: species}, {(record, marker): sequence})} of those measured (two species' records at least; an 18S's
+    records chosen of two species), in OTHER_MARKERS' order. records.tsv, records.fna.gz, genes.tsv and cds.fna.gz read
+    once for all (since 2026-12-09: once a marker; the 2026-11-17 build's records.tsv of 5.1 million rows took a
+    minute a read). log: the 18S' line."""
     began = time.time()
-    checks = qc.check(seqs, species_of, ncbi, vsearch, threads, progress=progress, searches=searches)
-    if log:
-        log(f"benchmarks: {what} resolution: {len(seqs):,} species' sequences searched and judged in "
-            f"{util.duration(time.time() - began)}")
-    return [(c["nearest_id"], c["nearest_depth"], (groups or {}).get(int(species_of[name]), "-"))
-            for (name, _what), c in checks.items()]
+    regions = ("18S",) + tuple(REGION_MIN)
+    chosen = {m: c for m, c in best_records(rows_of(os.path.join(folder, "rrna", "records.tsv")), regions).items()
+              if len(c) >= 2}
+    best = {g: {} for g in ORGANELLE_MARKERS}
+    for r in rows_of(os.path.join(folder, "organelle", "genes.tsv")):
+        if r["gene"] not in best or r.get("partial") == "t":
+            continue
+        length, b = int(r["length"]) if r.get("length", "").isdigit() else 0, best[r["gene"]]
+        if r["species_taxid"] not in b or length > b[r["species_taxid"]][0]:
+            b[r["species_taxid"]] = (length, r["record"])
+    chosen.update({g: {rec: (int(sp), 0, None) for sp, (_n, rec) in b.items()} for g, b in best.items() if b})
+    seqs = {m: {} for m in chosen}
+    for path, markers, least in ((os.path.join(folder, "rrna", "records.fna.gz"), regions, 0),
+                                 (os.path.join(folder, "organelle", "cds.fna.gz"), ORGANELLE_MARKERS, ORGANELLE_MIN)):
+        wanted = collections.defaultdict(list)  # record -> [(marker, start, end)]
+        for m in markers:
+            for rec, (_sp, a, b) in chosen.get(m, {}).items():
+                wanted[rec].append((m, a, b))
+        for name, seq in odb_mod.read_fasta(path) if wanted and os.path.isfile(path) else ():
+            for m, a, b in wanted.get(name, ()):
+                if len(seq) >= least:
+                    seqs[m][(name, m)] = seq[a:b]
+    if log and "18S" in seqs:
+        lengths = sorted(len(s) for s in seqs["18S"].values())
+        log(f"benchmarks: 18S resolution: {len(lengths):,} species' 18S read (median "
+            f"{lengths[len(lengths) // 2] if lengths else 0:,} bases, {sum(n > SSU_TYPICAL for n in lengths):,} over "
+            f"{SSU_TYPICAL:,}); {util.duration(time.time() - began)}")
+    return {m: ({name: chosen[m][name][0] for name, _m in seqs[m]}, seqs[m]) for m in OTHER_MARKERS
+            if m in seqs and (m == "18S" or len(seqs[m]) >= 2)}
+
+
+def other_markers(folder, ncbi, vsearch, threads, progress=None, searches=None, log=None, groups=None):
+    """resolution.tsv's markers beyond the BUSCOs (marker_sequences'): each species' sequence against the other
+    species' (qc.check's search) -> {marker: [(identity, depth, group)]} of those measured, in OTHER_MARKERS' order.
+    progress, searches: qc.check's (since 2026-11-14: the searches reported, kept in the WORK and shared with the
+    helpers); log: each step's time; groups: {species taxid: its group} (since 2026-11-15, resolution_hist's; `-`
+    without).
+
+    Since 2026-12-09 the markers' searches are one check's, all submitted at once (to the helpers too): until then one
+    marker's after another's, the 2026-11-17 build's final job waiting 3 minutes for the ITS' parts the helpers held,
+    then searching the next marker's. Each marker is a locus of the check, its search named and kept as before. Markers
+    whose records share a name of two species (none in a package so far) are checked apart."""
+    measured = marker_sequences(folder, log)
+    batches = []  # [(markers, {record: species}, sequences)], the records of each naming one species
+    for m, (species_of, seqs) in measured.items():
+        batch = next((b for b in batches if all(b[1].get(n, sp) == sp for n, sp in species_of.items())), None)
+        if batch is None:
+            batches.append(batch := ([], {}, {}))
+        batch[0].append(m)
+        batch[1].update(species_of)
+        batch[2].update(seqs)
+    got = {}
+    for markers, species_of, seqs in batches:
+        began = time.time()
+        checks = qc.check(seqs, species_of, ncbi, vsearch, threads, progress=progress, searches=searches)
+        for m in markers:
+            got[m] = [(c["nearest_id"], c["nearest_depth"], (groups or {}).get(int(species_of[name]), "-"))
+                      for (name, what), c in checks.items() if what == m]
+            if log:
+                log(f"benchmarks: 18S resolution: searched and judged in {util.duration(time.time() - began)}"
+                    if m == "18S" else f"benchmarks: {m} resolution: {len(measured[m][1]):,} species' sequences "
+                                       f"searched and judged in {util.duration(time.time() - began)}")
+    return {m: got[m] for m in OTHER_MARKERS if got.get(m)}
 
 
 def rrna_rows(folder):
@@ -685,13 +726,12 @@ def label_shares(species):
 
 def runtime_rows(work, genomes, species):
     """runtime.tsv's rows: each species' genome's run (its done.json), those timed (run since 2026-11-06). The
-    done.json files read READ_THREADS at once (genomes.prefetch; since 2026-11-11: one after another)."""
+    done.json files read READ_THREADS at once (since 2026-11-11: one after another; done_files since 2026-12-09)."""
     out = []
-    with genomes_mod.cached_summaries():
-        genomes_mod.prefetch(work, genomes)
-        summaries = {acc: genomes_mod.done_summary(work, acc) for acc in genomes}
-    for acc, g in sorted(genomes.items()):
-        done = summaries[acc]
+    accs = sorted(genomes)
+    read = functools.partial(done_files, work, names=("done.json",))
+    for acc, files in zip(accs, util.threaded(read, accs)):
+        g, done = genomes[acc], done_summary(files)
         if done is None or done.get("seconds") is None:
             continue
         out.append(dict(accession=acc, species_taxid=g["species_taxid"],
@@ -980,12 +1020,12 @@ def composition_rows(folder, species, complete):
     return rows
 
 
-def paper(folder, out, ncbi, genomes, species, odb, work, fates, inside, flags, gene_bases, summary, log,
-          databases=None):
+def paper(folder, out, ncbi, genomes, species, odb, fates, inside, summary, databases=None):
     """The tables of the paper's figures beyond the benchmarks' own, of the package alone (each where its inputs are
     there; the other references' columns and rows and the read benchmark: benchmarks/eukore_bench/compare.py, since
-    2026-11-12). databases: {name: its NCBI species} of the other references the build read (overlap.tsv, with
-    BUSCO's dataset)."""
+    2026-11-12): selection, breadth, overlap, the rRNA copies; gene_tables and annotation_tables the others (since
+    2026-12-09, run apart). databases: {name: its NCBI species} of the other references the build read (overlap.tsv,
+    with BUSCO's dataset)."""
     if fates:
         write(out, "selection.tsv", SELECTION_COLUMNS, selection_rows(fates, ncbi))
         write(out, "selection_taxa.tsv", TAXA_COLUMNS, taxa_rows(fates, ncbi))
@@ -1007,8 +1047,12 @@ def paper(folder, out, ncbi, genomes, species, odb, work, fates, inside, flags, 
         write(out, "database_species.tsv", ("database", "species_taxid"),
               [dict(database=name, species_taxid=sp) for name, held in databases.items() for sp in sorted(held)])
     write(out, "rrna_copies.tsv", COPY_COLUMNS, copy_rows(genomes, species))
-    held = {int(g["species_taxid"]) for g in genomes.values()}
-    distance = odb_distance(odb, ncbi, held) if odb else {}
+
+
+def gene_tables(out, genomes, species, distance, flags, gene_bases, summary):
+    """genes.tsv (each genome's copies' exon and intron bases: gene_bases {accession: (exon, intron)}, with its
+    distance to BUSCO's dataset: odb_distance's) with summary.json's intron_share, and flags.tsv (flags: Counter of
+    (supergroup, confidence, flags) of the copies)."""
     rows = []
     for acc, g in sorted(genomes.items()):
         sp = int(g["species_taxid"])
@@ -1022,6 +1066,13 @@ def paper(folder, out, ncbi, genomes, species, odb, work, fates, inside, flags, 
         by_group[r["supergroup"]][0] += r["exon_bases"]
         by_group[r["supergroup"]][1] += r["intron_bases"]
     summary["intron_share"] = {g: round(i / (e + i), 4) for g, (e, i) in sorted(by_group.items()) if e + i}
+    write(out, "flags.tsv", FLAG_COLUMNS, [dict(supergroup=g, confidence=t, flags=f, copies=n)
+                                           for (g, t, f), n in sorted(flags.items())])
+
+
+def annotation_tables(folder, out, work, genomes, species, distance, summary, log):
+    """annotation.tsv (the copies against their genome's annotation, given the work folder: annotation_rows) with
+    summary.json's annotation, rrna_regions.tsv and organelle.tsv."""
     if work:
         rows = annotation_rows(work, genomes, species, distance)
         if rows:
@@ -1039,197 +1090,16 @@ def paper(folder, out, ncbi, genomes, species, odb, work, fates, inside, flags, 
                 f"({ {k: v for k, v in summary['annotation'].items() if not k.startswith('by_')} })")
         else:
             summary["left_out"]["annotation"] = "no genome compared with its annotation (annotation.py)"
-    write(out, "flags.tsv", FLAG_COLUMNS, [dict(supergroup=g, confidence=t, flags=f, copies=n)
-                                           for (g, t, f), n in sorted(flags.items())])
     write(out, "rrna_regions.tsv", REGION_COLUMNS, region_rows(folder, species))
     write(out, "organelle.tsv", ORGANELLE_COLUMNS, organelle_rows(folder, species))
 
 
-def run(folder, ncbi, odb_folder=None, vsearch=None, threads=1, work=None, nearest=None, stages=None, out=None,
-        log=print, fates=None, inside=None, databases=None, marker_folder=None, clades=None, progress=None,
-        searches=None):
-    """The benchmarks of the package in `folder` (finished, or the build's unfinished one once its tables are written)
-    into out (default folder/benchmarks), with summary.json and (since 2026-11-10) summary.md -> summary.json's
-    figures. clades: a trial's number of clades (summary.md says so). ncbi: the taxonomy (the build's, or the package's
-    taxonomy/); odb_folder: BUSCO's dataset (orthodb.tsv); vsearch: resolution.tsv; nearest: the build's own
-    {(accession, locus): (identity, depth)} of its checks (qc.check), so that the BUSCOs are not searched again;
-    work: the build's work folder (runtime.tsv, annotation.tsv); stages: [(step, seconds)] of the package stage
-    (stages.tsv). The paper's (paper()): fates, genomes.fates' {taxid: fate} (selection.tsv); inside: a trial's
-    clades; databases: {name: NCBI species} of the other references read (overlap.tsv: reference_species, ROD's).
-    The other references and the read benchmark: benchmarks/eukore_bench/compare.py (since 2026-11-12)."""
-    started = time.time()
-    out = out or os.path.join(folder, FOLDER)
-    os.makedirs(out, exist_ok=True)
-    loci = [r["locus"] for r in rows_of(os.path.join(folder, "busco", "loci.tsv"))]
-    # the benchmarks split species by their group (format 5's species.tsv `group`; a format-4 package's supergroup)
-    species = {r["taxid"]: dict(r, supergroup=r.get("group") or r.get("supergroup", "-"))
-               for r in rows_of(os.path.join(folder, "species.tsv"))}
-    genomes = {r["accession"]: r for r in rows_of(os.path.join(folder, "genomes.tsv")) if r["representative"] == "t"}
-    species_of = {a: int(g["species_taxid"]) for a, g in genomes.items()}
-    summary = {"species": len(genomes), "busco_loci": len(loci), "left_out": {}}
-
-    # the dataset's own gene models of the package's species: which genomes' calls orthodb.tsv compares
-    odb, models = None, {}
-    if odb_folder and os.path.isfile(os.path.join(odb_folder, "scores_cutoff")):
-        held = set(loci)
-        odb = odb_mod.Odb(odb_folder, [l for l in odb_mod.all_loci(odb_folder) if l in held])
-        models = odb_species(odb, ncbi, set(species_of.values()))
-    else:
-        summary["left_out"]["orthodb"] = "no BUSCO dataset (--odb)"
-    compared = {a for a, sp in species_of.items() if sp in models}
-    search = vsearch and nearest is None  # the BUSCOs searched here: a package measured after its build
-    if not vsearch:
-        summary["left_out"]["resolution"] = "no vsearch"
-
-    statuses, tiers, calls = collections.defaultdict(collections.Counter), collections.defaultdict(
-        collections.Counter), {}
-    flags = collections.Counter()  # (supergroup, confidence, flags) -> copies: which checks fire, together
-    for r in rows_of(os.path.join(folder, "busco", "copies.tsv")):
-        acc = r["accession"]
-        if acc not in genomes:
-            continue
-        statuses[acc][r["status"]] += 1
-        tiers[acc][r.get("confidence", "-")] += 1
-        flags[(species.get(str(species_of[acc]), {}).get("supergroup", "-"), r.get("confidence", "-"),
-               r.get("flags", "-"))] += 1
-        if acc in compared or search:
-            calls[(acc, r["locus"])] = {k: r.get(k, "-") for k in ("status", "query", "contig", "start", "end")}
-    # of genomes: a species without an assembly holds EukDetect2's records alone (until 2026-11-06 counted, its
-    # "missing" BUSCOs lowering small supergroups' medians)
-    rows = completeness({a: g for a, g in genomes.items() if g.get("source") != "no_assembly"}, species, statuses,
-                        tiers, len(loci))
-    write(out, "completeness.tsv", COMPLETENESS_COLUMNS, rows)
-    # the figures of the genomes whose copies the package holds (since 2026-11-14: a poor or partial genome's are left
-    # out, tiers.py), and against each group's expected BUSCOs too
-    kept = [r for r in rows if r.get("tier", "-") in KEPT_TIERS]
-    by_group, by_group_expected = collections.defaultdict(list), collections.defaultdict(list)
-    for r in kept:
-        by_group[r["supergroup"]].append(float(r["complete"]))
-        if r.get("complete_expected", "-") != "-":
-            by_group_expected[r["supergroup"]].append(float(r["complete_expected"]))
-    every = [float(r["complete"]) for r in kept]
-    expected = [v for vs in by_group_expected.values() for v in vs]
-    summary["completeness"] = {"median": median_of(every),
-                               "at_least_90": round(sum(v >= 0.9 for v in every) / len(every), 4) if every else None,
-                               "by_supergroup": {g: median_of(v) for g, v in sorted(by_group.items())}}
-    if expected:
-        summary["completeness"].update(
-            median_expected=median_of(expected),
-            expected_by_supergroup={g: median_of(v) for g, v in sorted(by_group_expected.items())},
-            tiers=dict(collections.Counter(r.get("tier", "-") for r in rows)))
-    log(f"benchmarks: completeness of {len(rows)} genomes, median {summary['completeness']['median']}")
-    # since 2026-11-10: what the package holds per supergroup; its medians those of the genomes whose copies it holds
-    # (since 2026-11-15: a dropped genome's copies are none, its completeness 0 in completeness.tsv, its `tier` says why)
-    composition = composition_rows(folder, species, kept)
-    write(out, "composition.tsv", COMPOSITION_COLUMNS, composition)
-    summary["composition"] = {k: v for k, v in composition[-1].items() if k != "supergroup"}
-
-    # the copies' coding sequences, where a benchmark needs them: exons from features.tsv, copies per locus
-    exons = collections.defaultdict(list)
-    gene_bases = collections.defaultdict(lambda: [0, 0])  # accession -> its copies' exon and intron bases
-    for f in rows_of(os.path.join(folder, "busco", "features.tsv")):
-        if f["kind"] in ("exon", "intron") and f["accession"] in genomes:
-            gene_bases[f["accession"]][f["kind"] == "intron"] += int(f["end"]) - int(f["start"])
-        wanted = f["accession"] in compared or (search and f["accession"] in genomes)
-        if f["kind"] in ("exon", "frameshift") and wanted:  # qc.spliced leaves the frameshifts' bases out
-            exons[(f["accession"], f["locus"])].append((f["kind"], int(f["start"]), int(f["end"])))
-    odb_rows, busco_nearest = [], collections.defaultdict(list)
-    # each species' group, by which resolution_hist.tsv splits the nearest identities (since 2026-11-15)
-    groups = {int(t): r["supergroup"] for t, r in species.items() if str(t).isdigit()}
-    if vsearch and nearest is not None:
-        for (acc, locus), found in nearest.items():
-            if acc in genomes:
-                busco_nearest[locus].append((found[0], found[1], groups.get(species_of[acc], "-")))
-    need = compared | (set(genomes) if search else set())
-    held = {a: held_out_calls(work, a) for a in compared}
-    # the clade hold-out (since 2026-11-09): each level's held-out calls against OrthoDB's gene models
-    levels = {a: clade_levels(work, a) for a in compared}
-    clade_tallies, clade_records = collections.defaultdict(collections.Counter), {}
-    for locus in loci:
-        cds = {}
-        if need and os.path.isfile(os.path.join(folder, "busco", "copies", f"{locus}.fna.gz")):
-            cds = {a: qc.spliced(seq, exons[(a, locus)]) for a, seq in package.read_copies(folder, locus).items()
-                   if a in need and (a, locus) in calls}
-        for acc in sorted(compared):
-            references = models[species_of[acc]].get(locus)
-            if references:
-                odb_rows.append(orthodb_row(acc, species_of[acc], locus, calls.get((acc, locus)), cds.get(acc, ""),
-                                            references, ncbi, held[acc].get(locus) if held[acc] else None))
-                table = ncbi.code_of(species_of[acc])
-                for level, (level_calls, record) in levels[acc].items():
-                    t = clade_tallies[(acc, species_of[acc], level)]
-                    clade_records[(acc, level)] = record
-                    t["loci"] += 1
-                    h = level_calls.get(locus)
-                    if not h or h["status"] == "Missing":
-                        t["missed"] += 1
-                        continue
-                    t[compare_cds(h["cds"], table, references)[4]] += 1
-                    place, span = place_of(calls.get((acc, locus)), h) if calls.get((acc, locus)) else ("-", "-")
-                    if place == "same":
-                        t["same_gene"] += 1
-                        t["span_90"] += float(span) >= 0.9
-        if search:
-            got = qc.check({(a, locus): s for a, s in cds.items()}, species_of, ncbi, vsearch, threads)
-            busco_nearest[locus] = [(c["nearest_id"], c["nearest_depth"], groups.get(species_of[a], "-"))
-                                    for (a, _locus), c in got.items()]
-    if odb:
-        for r in odb_rows:
-            sp = species.get(str(r["species_taxid"]), {})
-            r.update(name=sp.get("name", "-"), supergroup=sp.get("supergroup", "-"))
-        write(out, "orthodb.tsv", ORTHODB_COLUMNS, odb_rows)
-        summary["orthodb"] = dict(verdict_summary(odb_rows), species=len(compared))
-        log(f"benchmarks: {len(odb_rows)} BUSCOs of {len(compared)} species against OrthoDB's own "
-            f"({summary['orthodb']['verdicts']})")
-        rows = [r for r in odb_rows if r["held_out_verdict"] != "-"]
-        if rows:  # the calls made without the species' own proteins: the measure that is not circular
-            summary["orthodb"]["held_out"] = dict(verdict_summary(rows, "held_out_"), place=place_summary(rows))
-            log(f"benchmarks: held-out calls of {summary['orthodb']['held_out']['species']} species "
-                f"({summary['orthodb']['held_out']['verdicts']}; {summary['orthodb']['held_out']['place']})")
-        elif compared:
-            summary["left_out"]["orthodb_held_out"] = "no held-out calls (genomes run before 2026-11-06, or no --build_dir)"
-        rows = holdout_rows(clade_tallies, clade_records, species)
-        if any(r["level"] != "species" for r in rows):  # the clade hold-out (since 2026-11-09)
-            write(out, "holdout.tsv", HOLDOUT_COLUMNS, rows)
-            summary["orthodb"]["clade_hold_out"] = holdout_summary(rows)
-            summary["orthodb"]["reach"] = reach_summary(rows)
-            log(f"benchmarks: clade hold-out of {len({r['accession'] for r in rows})} genomes: "
-                + ", ".join(f"{lv} {s['concordant_of_called']} of {s['called']} called"
-                            for lv, s in summary["orthodb"]["clade_hold_out"].items()))
-        elif compared:
-            summary["left_out"]["clade_hold_out"] = "no clade hold-out calls (genomes run before 2026-11-09, or " \
-                                                    "--held_out_ranks none)"
-
-    if vsearch:
-        markers = dict(busco_nearest)
-        markers[ALL_BUSCOS] = [v for locus, vs in busco_nearest.items() if locus in set(loci) for v in vs]  # BUSCOs alone
-        ssu = ssu_nearest(folder, ncbi, vsearch, threads, progress, searches, log, groups)
-        if ssu:
-            markers["18S"] = ssu
-        for region in REGION_MIN:  # since 2026-11-14: the ITS, the 28S' D1-D2, the organelle barcodes
-            got = region_nearest(folder, ncbi, vsearch, threads, region, progress, searches, log, groups)
-            if got:
-                markers[region] = got
-        for gene in ORGANELLE_MARKERS:
-            got = organelle_nearest(folder, ncbi, vsearch, threads, gene, progress, searches, log, groups)
-            if got:
-                markers[gene] = got
-        rows = resolution_rows({m: v for m, v in markers.items() if v})
-        write(out, "resolution.tsv", RESOLUTION_COLUMNS, rows)
-        write(out, "resolution_hist.tsv", HIST_COLUMNS, resolution_hist({m: v for m, v in markers.items() if v}))
-        summary["resolution"] = {}
-        for r in rows:  # every copy, and (since 2026-11-10, `congeners`) those whose nearest other species is a congener
-            if r["marker"] in (ALL_BUSCOS, "18S") + tuple(REGION_MIN) + ORGANELLE_MARKERS \
-                    and r["shared_rank"] in ("all", "genus"):
-                figures = {"copies": r["copies"], "under_99": round(r["under_99"] / r["copies"], 4),
-                           "under_97": round(r["under_97"] / r["copies"], 4)}
-                entry = summary["resolution"].setdefault(r["marker"], {})
-                if r["shared_rank"] == "all":
-                    entry.update(figures)
-                else:
-                    entry["congeners"] = figures
-        log(f"benchmarks: resolution of {len(busco_nearest)} BUSCOs and {len(ssu)} species' 18S")
-
+def alone(folder, out, ncbi, genomes, species, odb, work, fates, inside, databases, marker_folder, distance, log):
+    """The benchmarks that need none of the BUSCOs' nor the resolution's results (run beside them since 2026-12-09):
+    rrna.tsv, markers.tsv, primers.tsv, the barcode gap, labels.tsv, runtime.tsv and the paper's tables but genes.tsv
+    and flags.tsv (gene_tables) -> summary.json's figures in its order: (those before intron_share, those after it),
+    each with its own left_out."""
+    summary, after = {"left_out": {}}, {"left_out": {}}
     rows = rrna_rows(folder)
     if rows:
         write(out, "rrna.tsv", RRNA_COLUMNS, rows)
@@ -1270,7 +1140,6 @@ def run(folder, ncbi, odb_folder=None, vsearch=None, threads=1, work=None, neare
     summary["labels"] = {r["reference"]: round((r["taxid"] + r["species"] + r["synonym"]) / max(1, sum(r[m] for m in (
         "taxid", "species", "synonym", "genus", "upward", "none"))), 4) for r in rows if r["supergroup"] == "all"}
     summary["labels_of_marker"] = label_shares(species)
-
     if work:
         rows = runtime_rows(work, genomes, species)
         if rows:
@@ -1287,8 +1156,221 @@ def run(folder, ncbi, odb_folder=None, vsearch=None, threads=1, work=None, neare
             summary["left_out"]["runtime"] = "no genome timed (genomes run before 2026-11-06)"
     else:
         summary["left_out"]["runtime"] = "no build folder (--build_dir)"
-    paper(folder, out, ncbi, genomes, species, odb, work, fates, inside, flags,
-          {a: tuple(v) for a, v in gene_bases.items()}, summary, log, databases)
+    paper(folder, out, ncbi, genomes, species, odb, fates, inside, summary, databases)
+    annotation_tables(folder, out, work, genomes, species, distance, after, log)
+    return summary, after
+
+
+def merge(summary, part):
+    """A part's figures (alone's) into summary.json's, in their order, its left_out into summary's."""
+    for k, v in part.items():
+        if k == "left_out":
+            summary["left_out"].update(v)
+        else:
+            summary[k] = v
+
+
+def run(folder, ncbi, odb_folder=None, vsearch=None, threads=1, work=None, nearest=None, stages=None, out=None,
+        log=print, fates=None, inside=None, databases=None, marker_folder=None, clades=None, progress=None,
+        searches=None):
+    """The benchmarks of the package in `folder` (finished, or the build's unfinished one once its tables are written)
+    into out (default folder/benchmarks), with summary.json and (since 2026-11-10) summary.md -> summary.json's
+    figures. clades: a trial's number of clades (summary.md says so). ncbi: the taxonomy (the build's, or the package's
+    taxonomy/); odb_folder: BUSCO's dataset (orthodb.tsv); vsearch: resolution.tsv; nearest: the build's own
+    {(accession, locus): (identity, depth)} of its checks (qc.check), so that the BUSCOs are not searched again;
+    work: the build's work folder (runtime.tsv, annotation.tsv); stages: [(step, seconds)] of the package stage
+    (stages.tsv). The paper's (paper()): fates, genomes.fates' {taxid: fate} (selection.tsv); inside: a trial's
+    clades; databases: {name: NCBI species} of the other references read (overlap.tsv: reference_species, ROD's).
+    The other references and the read benchmark: benchmarks/eukore_bench/compare.py (since 2026-11-12).
+
+    Since 2026-12-09 the parts that need none of each other's results run at once, in threads: the BUSCOs'
+    (completeness, composition, OrthoDB's gene models, the hold-outs; this thread), the other markers' resolution
+    (other_markers: vsearch's searches, here and on the helpers) and the tables of the package alone (alone).
+    summary.json and the tables are those of one part after another, the log lines in the order the parts say them.
+    Until then the 2026-11-17 build's benchmarks took 25 minutes, 12 of them the other markers' resolution, one
+    marker after another, mostly waiting for searches."""
+    started = time.time()
+    out = out or os.path.join(folder, FOLDER)
+    os.makedirs(out, exist_ok=True)
+    loci = [r["locus"] for r in rows_of(os.path.join(folder, "busco", "loci.tsv"))]
+    # the benchmarks split species by their group (format 5's species.tsv `group`; a format-4 package's supergroup)
+    species = {r["taxid"]: dict(r, supergroup=r.get("group") or r.get("supergroup", "-"))
+               for r in rows_of(os.path.join(folder, "species.tsv"))}
+    genomes = {r["accession"]: r for r in rows_of(os.path.join(folder, "genomes.tsv")) if r["representative"] == "t"}
+    species_of = {a: int(g["species_taxid"]) for a, g in genomes.items()}
+    summary = {"species": len(genomes), "busco_loci": len(loci), "left_out": {}}
+
+    # the dataset's own gene models of the package's species: which genomes' calls orthodb.tsv compares
+    odb, models = None, {}
+    if odb_folder and os.path.isfile(os.path.join(odb_folder, "scores_cutoff")):
+        held = set(loci)
+        odb = odb_mod.Odb(odb_folder, [l for l in odb_mod.all_loci(odb_folder) if l in held])
+        models = odb_species(odb, ncbi, set(species_of.values()))
+    else:
+        summary["left_out"]["orthodb"] = "no BUSCO dataset (--odb)"
+    compared = {a for a, sp in species_of.items() if sp in models}
+    search = vsearch and nearest is None  # the BUSCOs searched here: a package measured after its build
+    if not vsearch:
+        summary["left_out"]["resolution"] = "no vsearch"
+    # each species' group, by which resolution_hist.tsv splits the nearest identities (since 2026-11-15)
+    groups = {int(t): r["supergroup"] for t, r in species.items() if str(t).isdigit()}
+    distance = odb_distance(odb, ncbi, {int(g["species_taxid"]) for g in genomes.values()}) if odb else {}
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        resolve = functools.partial(other_markers, folder, ncbi, vsearch, threads, progress, searches, log, groups)
+        # a package measured after its build searches its BUSCOs below: the other markers' searches after them
+        resolved = pool.submit(resolve) if vsearch and not search else None
+        apart = pool.submit(alone, folder, out, ncbi, genomes, species, odb, work, fates, inside, databases,
+                            marker_folder, distance, log)
+        # the BUSCOs' part, in this thread
+        statuses, tiers, calls = collections.defaultdict(collections.Counter), collections.defaultdict(
+            collections.Counter), {}
+        flags = collections.Counter()  # (supergroup, confidence, flags) -> copies: which checks fire, together
+        for r in rows_of(os.path.join(folder, "busco", "copies.tsv")):
+            acc = r["accession"]
+            if acc not in genomes:
+                continue
+            statuses[acc][r["status"]] += 1
+            tiers[acc][r.get("confidence", "-")] += 1
+            flags[(species.get(str(species_of[acc]), {}).get("supergroup", "-"), r.get("confidence", "-"),
+                   r.get("flags", "-"))] += 1
+            if acc in compared or search:
+                calls[(acc, r["locus"])] = {k: r.get(k, "-") for k in ("status", "query", "contig", "start", "end")}
+        # of genomes: a species without an assembly holds EukDetect2's records alone (until 2026-11-06 counted, its
+        # "missing" BUSCOs lowering small supergroups' medians)
+        rows = completeness({a: g for a, g in genomes.items() if g.get("source") != "no_assembly"}, species, statuses,
+                            tiers, len(loci))
+        write(out, "completeness.tsv", COMPLETENESS_COLUMNS, rows)
+        # the figures of the genomes whose copies the package holds (since 2026-11-14: a poor or partial genome's are
+        # left out, tiers.py), and against each group's expected BUSCOs too
+        kept = [r for r in rows if r.get("tier", "-") in KEPT_TIERS]
+        by_group, by_group_expected = collections.defaultdict(list), collections.defaultdict(list)
+        for r in kept:
+            by_group[r["supergroup"]].append(float(r["complete"]))
+            if r.get("complete_expected", "-") != "-":
+                by_group_expected[r["supergroup"]].append(float(r["complete_expected"]))
+        every = [float(r["complete"]) for r in kept]
+        expected = [v for vs in by_group_expected.values() for v in vs]
+        summary["completeness"] = {"median": median_of(every),
+                                   "at_least_90": round(sum(v >= 0.9 for v in every) / len(every), 4) if every
+                                   else None,
+                                   "by_supergroup": {g: median_of(v) for g, v in sorted(by_group.items())}}
+        if expected:
+            summary["completeness"].update(
+                median_expected=median_of(expected),
+                expected_by_supergroup={g: median_of(v) for g, v in sorted(by_group_expected.items())},
+                tiers=dict(collections.Counter(r.get("tier", "-") for r in rows)))
+        log(f"benchmarks: completeness of {len(rows)} genomes, median {summary['completeness']['median']}")
+        # since 2026-11-10: what the package holds per supergroup; its medians those of the genomes whose copies it
+        # holds (since 2026-11-15: a dropped genome's copies are none, its completeness 0 in completeness.tsv, its
+        # `tier` says why)
+        composition = composition_rows(folder, species, kept)
+        write(out, "composition.tsv", COMPOSITION_COLUMNS, composition)
+        summary["composition"] = {k: v for k, v in composition[-1].items() if k != "supergroup"}
+
+        # the copies' coding sequences, where a benchmark needs them: exons from features.tsv, copies per locus
+        exons = collections.defaultdict(list)
+        gene_bases = collections.defaultdict(lambda: [0, 0])  # accession -> its copies' exon and intron bases
+        for f in rows_of(os.path.join(folder, "busco", "features.tsv")):
+            if f["kind"] in ("exon", "intron") and f["accession"] in genomes:
+                gene_bases[f["accession"]][f["kind"] == "intron"] += int(f["end"]) - int(f["start"])
+            wanted = f["accession"] in compared or (search and f["accession"] in genomes)
+            if f["kind"] in ("exon", "frameshift") and wanted:  # qc.spliced leaves the frameshifts' bases out
+                exons[(f["accession"], f["locus"])].append((f["kind"], int(f["start"]), int(f["end"])))
+        odb_rows, busco_nearest = [], collections.defaultdict(list)
+        if vsearch and nearest is not None:
+            for (acc, locus), found in nearest.items():
+                if acc in genomes:
+                    busco_nearest[locus].append((found[0], found[1], groups.get(species_of[acc], "-")))
+        need = compared | (set(genomes) if search else set())
+        # each genome's held-out calls and (since 2026-11-09) its clade hold-out's levels, against OrthoDB's gene
+        # models: its files read in one look, READ_THREADS genomes at once (since 2026-12-09: one file after another)
+        held, levels = {}, {}
+        accs = sorted(compared)
+        for acc, files in zip(accs, util.threaded(functools.partial(done_files, work), accs)):
+            held[acc], levels[acc] = held_out_calls(work, acc, files=files or {}), clade_levels(work, acc, files or {})
+        clade_tallies, clade_records = collections.defaultdict(collections.Counter), {}
+        for locus in loci:
+            cds = {}
+            if need and os.path.isfile(os.path.join(folder, "busco", "copies", f"{locus}.fna.gz")):
+                cds = {a: qc.spliced(seq, exons[(a, locus)]) for a, seq in package.read_copies(folder, locus).items()
+                       if a in need and (a, locus) in calls}
+            for acc in accs:
+                references = models[species_of[acc]].get(locus)
+                if references:
+                    odb_rows.append(orthodb_row(acc, species_of[acc], locus, calls.get((acc, locus)),
+                                                cds.get(acc, ""), references, ncbi,
+                                                held[acc].get(locus) if held[acc] else None))
+                    table = ncbi.code_of(species_of[acc])
+                    for level, (level_calls, record) in levels[acc].items():
+                        t = clade_tallies[(acc, species_of[acc], level)]
+                        clade_records[(acc, level)] = record
+                        t["loci"] += 1
+                        h = level_calls.get(locus)
+                        if not h or h["status"] == "Missing":
+                            t["missed"] += 1
+                            continue
+                        t[compare_cds(h["cds"], table, references)[4]] += 1
+                        place, span = place_of(calls.get((acc, locus)), h) if calls.get((acc, locus)) else ("-", "-")
+                        if place == "same":
+                            t["same_gene"] += 1
+                            t["span_90"] += float(span) >= 0.9
+            if search:
+                got = qc.check({(a, locus): s for a, s in cds.items()}, species_of, ncbi, vsearch, threads)
+                busco_nearest[locus] = [(c["nearest_id"], c["nearest_depth"], groups.get(species_of[a], "-"))
+                                        for (a, _locus), c in got.items()]
+        if odb:
+            for r in odb_rows:
+                sp = species.get(str(r["species_taxid"]), {})
+                r.update(name=sp.get("name", "-"), supergroup=sp.get("supergroup", "-"))
+            write(out, "orthodb.tsv", ORTHODB_COLUMNS, odb_rows)
+            summary["orthodb"] = dict(verdict_summary(odb_rows), species=len(compared))
+            log(f"benchmarks: {len(odb_rows)} BUSCOs of {len(compared)} species against OrthoDB's own "
+                f"({summary['orthodb']['verdicts']})")
+            rows = [r for r in odb_rows if r["held_out_verdict"] != "-"]
+            if rows:  # the calls made without the species' own proteins: the measure that is not circular
+                summary["orthodb"]["held_out"] = dict(verdict_summary(rows, "held_out_"), place=place_summary(rows))
+                log(f"benchmarks: held-out calls of {summary['orthodb']['held_out']['species']} species "
+                    f"({summary['orthodb']['held_out']['verdicts']}; {summary['orthodb']['held_out']['place']})")
+            elif compared:
+                summary["left_out"]["orthodb_held_out"] = "no held-out calls (genomes run before 2026-11-06, or no " \
+                                                          "--build_dir)"
+            rows = holdout_rows(clade_tallies, clade_records, species)
+            if any(r["level"] != "species" for r in rows):  # the clade hold-out (since 2026-11-09)
+                write(out, "holdout.tsv", HOLDOUT_COLUMNS, rows)
+                summary["orthodb"]["clade_hold_out"] = holdout_summary(rows)
+                summary["orthodb"]["reach"] = reach_summary(rows)
+                log(f"benchmarks: clade hold-out of {len({r['accession'] for r in rows})} genomes: "
+                    + ", ".join(f"{lv} {s['concordant_of_called']} of {s['called']} called"
+                                for lv, s in summary["orthodb"]["clade_hold_out"].items()))
+            elif compared:
+                summary["left_out"]["clade_hold_out"] = "no clade hold-out calls (genomes run before 2026-11-09, or " \
+                                                        "--held_out_ranks none)"
+
+        if vsearch:
+            markers = dict(busco_nearest)
+            markers[ALL_BUSCOS] = [v for locus, vs in busco_nearest.items() if locus in set(loci)
+                                   for v in vs]  # the BUSCOs alone
+            # since 2026-11-14: the 18S, the ITS, the 28S' D1-D2, the organelle barcodes
+            others = resolved.result() if resolved else resolve()
+            markers.update(others)
+            rows = resolution_rows({m: v for m, v in markers.items() if v})
+            write(out, "resolution.tsv", RESOLUTION_COLUMNS, rows)
+            write(out, "resolution_hist.tsv", HIST_COLUMNS, resolution_hist({m: v for m, v in markers.items() if v}))
+            summary["resolution"] = {}
+            for r in rows:  # every copy, and (since 2026-11-10, `congeners`) those whose nearest species is a congener
+                if r["marker"] in (ALL_BUSCOS,) + OTHER_MARKERS and r["shared_rank"] in ("all", "genus"):
+                    figures = {"copies": r["copies"], "under_99": round(r["under_99"] / r["copies"], 4),
+                               "under_97": round(r["under_97"] / r["copies"], 4)}
+                    entry = summary["resolution"].setdefault(r["marker"], {})
+                    if r["shared_rank"] == "all":
+                        entry.update(figures)
+                    else:
+                        entry["congeners"] = figures
+            log(f"benchmarks: resolution of {len(busco_nearest)} BUSCOs and {len(others.get('18S', ()))} species' 18S")
+        first, after = apart.result()
+    merge(summary, first)
+    gene_tables(out, genomes, species, distance, flags, {a: tuple(v) for a, v in gene_bases.items()}, summary)
+    merge(summary, after)
     if stages is not None:
         write(out, "stages.tsv", ("step", "seconds"),
               [dict(step=s, seconds=f"{t:.1f}") for s, t in stages] +

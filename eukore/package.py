@@ -6,12 +6,15 @@ contig ends, gaps and confidence), written from the build's genome set and work 
 """
 
 import collections
+import concurrent.futures
 import datetime
+import functools
 import gzip
 import json
 import os
 import shutil
 import sys
+import threading
 
 from . import gencode
 from . import qc
@@ -902,6 +905,58 @@ def unverified_alone(copy_rows, genomes, ncbi, set_of=None):
     return out
 
 
+HASH_THREADS = 4  # the package's files' MD5s taken at once (write; since 2026-12-09, one after another until then)
+
+
+def files_of(part):
+    """{path in the package: its path} of every file in the folder part (the manifest's `files`)."""
+    out = {}
+    for dirpath, _dirs, names in os.walk(part):
+        for name in sorted(names):
+            path = os.path.join(dirpath, name)
+            out[os.path.relpath(path, part).replace(os.sep, "/")] = path
+    return out
+
+
+def stamp(st):
+    """A file's os.stat as digest() compares it: (inode, size, modification time in ns); a file replaced (written
+    beside and renamed, util.part_of) or written to since has another."""
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def digest(path, stop=None):
+    """A file's (stamp, MD5), or None where it changed while read, went, or stop (a threading.Event) is set."""
+    if stop is not None and stop.is_set():
+        return None
+    try:
+        before = stamp(os.stat(path))
+        md5 = util.md5(path)
+        after = stamp(os.stat(path))
+    except OSError:
+        return None
+    return (before, md5) if before == after else None
+
+
+def digests(files, stop=None, threads=HASH_THREADS):
+    """files' ({path in the package: its path}) digests, `threads` at once, the largest first -> {path in the package:
+    digest()'s} of those that did not change while read (write's MD5s taken early: since 2026-12-09)."""
+    def size(rel):
+        try:
+            return os.path.getsize(files[rel])
+        except OSError:
+            return 0
+    order = sorted(files, key=lambda rel: -size(rel))
+    got = util.threaded(functools.partial(digest, stop=stop), [files[rel] for rel in order], threads)
+    return {rel: d for rel, d in zip(order, got) if d}
+
+
+def described_then_digests(metadata, part, genomes, written, stop=None):
+    """write's metadata (a function of the unfinished folder and the genomes' rows) written, then the digests of the
+    files made since `written` (the paths in the package there before) -> (the metadata's counts, the digests)."""
+    described = metadata(part, genomes)
+    return described, digests({rel: p for rel, p in files_of(part).items() if rel not in written}, stop)
+
+
 def write(out, version, ncbi, collected, loci, rrna=None, genomes_folder=None, inputs=None, organelle=None,
           references=(), before_manifest=None, metadata=None, tables=(), writers=(), threads=1, eukaryome=None,
           rrna_apart=()):
@@ -912,7 +967,8 @@ def write(out, version, ncbi, collected, loci, rrna=None, genomes_folder=None, i
     sequence, row dict of records.tsv)]) or None; organelle: the organelle genes' records (organelle.collect) or
     None; references: labels.Reference of PR2, EUKARYOME and KSGP, each species' lineage in them (species.tsv);
     metadata: a function of (the unfinished folder, the genomes' rows) writing the assemblies' metadata
-    (metadata.write: metadata/, organelle/molecules.fna.gz), its counts the manifest's `metadata`; tables: further
+    (metadata.write: metadata/, organelle/molecules.fna.gz), its counts the manifest's `metadata`, run beside
+    before_manifest (since 2026-12-09, in a thread: before_manifest reads none of what it writes); tables: further
     tables [(path in the package, columns, rows)] (since 2026-11-07: rrna/regions.tsv, the amplicons); writers:
     functions of the unfinished folder writing further files (since 2026-11-07: intraspecific/); threads: the done
     genomes' copies and features read `threads` at once by a pool of processes (genome_files; since 2026-11-10), the
@@ -1070,14 +1126,31 @@ def write(out, version, ncbi, collected, loci, rrna=None, genomes_folder=None, i
         _tsv(os.path.join(part, eukaryome_mod.TABLE), eukaryome_mod.TABLE_COLUMNS, eukaryome.rows(used))
     for writer in writers:
         writer(part)
-    described = metadata(part, genomes) if metadata else None
-    # the package's tables are written: its benchmarks (benchmarks.run) read them, before the manifest lists them all
-    measured = before_manifest(part) if before_manifest else None
-    files = {}
-    for dirpath, _dirs, names in os.walk(part):
-        for name in sorted(names):
-            path = os.path.join(dirpath, name)
-            files[os.path.relpath(path, part).replace(os.sep, "/")] = [os.path.getsize(path), util.md5(path)]
+    # the package's tables are written: its benchmarks (benchmarks.run) read them, before the manifest lists them all.
+    # Since 2026-12-09 the assemblies' metadata (metadata/, organelle/molecules.fna.gz, none of which the benchmarks
+    # read) is written beside them, and the files' MD5s are taken meanwhile: those written by now at once, the
+    # metadata's once it is written (until then one after another, the 2026-11-17 build's 52.8 GB 7 minutes at the
+    # end). A file's early MD5 is kept where the file is still the one it was taken of (stamp: inode, size, time).
+    written, stop = files_of(part), threading.Event()
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        early = pool.submit(digests, written, stop)
+        later = pool.submit(described_then_digests, metadata, part, genomes, set(written), stop) if metadata else None
+        try:
+            measured = before_manifest(part) if before_manifest else None
+            described, known = later.result() if later else (None, {})
+        except BaseException:
+            stop.set()  # no package: the MD5s not yet begun are not taken
+            raise
+        known.update(early.result())
+    files, late = {}, []
+    for rel, path in files_of(part).items():
+        took, now = known.get(rel), os.stat(path)
+        if took and took[0] == stamp(now):
+            files[rel] = [now.st_size, took[1]]
+        else:
+            late.append((rel, path))
+    for (rel, path), md5 in zip(late, util.threaded(util.md5, [p for _r, p in late], HASH_THREADS)):
+        files[rel] = [os.path.getsize(path), md5]
     statuses = collections.Counter(r["status"] for r in collected["copy_rows"])
     inputs = dict(inputs or {}, references={ref.name: ref.stamp() for ref in references})
     if eukaryome is not None:  # EUKARYOME's version and classification table, its taxa by source (format 7)
