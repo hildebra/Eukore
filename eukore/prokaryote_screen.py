@@ -52,6 +52,7 @@ screen is kept in WORK/prokaryote_contigs/ under the index' key, the package lis
 """
 
 import collections
+import contextlib
 import gzip
 import hashlib
 import json
@@ -61,7 +62,7 @@ import zlib
 
 import numpy as np
 
-from . import store, util, versions
+from . import qc, store, util, versions
 
 FOLDER = "prokaryote_screen"           # in SOURCES
 # a GTDB release: its name, its species representatives' sketches (the file, sourmash's URL of it), GTDB's folder of
@@ -870,6 +871,7 @@ CONTIG_COLUMNS = ("accession", "contig", "length", "hashes", "prokaryote_hashes"
                   "ani_estimate", "gtdb_accession", "gtdb_taxonomy", "gtdb_category", "release", "flagged", "spliced")
 CONTIG_KEY = "#key"                    # a kept screen's first line: CONTIG_KEY, a tab, the key it was made under
 PIECE = 1 << 22                        # a contig's bases hashed at once (4 Mb), k - 1 of them again with the next
+ELSEWHERE = qc.ELSEWHERE               # a genome's contig screen where another node holds its claim or made it
 
 
 def fasta_pieces(path, size=None):
@@ -1021,10 +1023,21 @@ def write_contig_cache(path, key, rows):
     return text
 
 
-def screen_genome_contigs(args):
-    """A pool's task (screen_all_contigs): (WORK, accession, its FASTA, SOURCES) -> (its rows as text, how: "kept"
-    (its screen kept under this key), "screened", or why it failed: the genome's contigs not screened)."""
-    work, acc, path, src_dir = args
+def contig_claim(work, accession):
+    """A genome's claim while its contigs are screened (genomes.claim_file's; since 2026-12-09, the helper nodes
+    screening genomes too): WORK/prokaryote_contigs/.<accession>.claim."""
+    from .genomes import safe  # noqa: PLC0415
+    return os.path.join(work, CONTIG_FOLDER, f".{safe(accession)}.claim")
+
+
+def screen_genome_contigs(item):
+    """A task of the contig screen, in screen_all_contigs' pool and the helper nodes' (a pass shared with them,
+    qc.write_pass; since 2026-12-09): (WORK, accession, its FASTA, SOURCES) -> (accession, (its rows as text, "kept":
+    its screen kept under this key, or "screened"), None); (accession, ELSEWHERE, None) where another node holds the
+    genome's claim (contig_claim) or screened it meanwhile; (accession, None, why it failed: its contigs not
+    screened)."""
+    from .genomes import claimed_file  # noqa: PLC0415
+    work, acc, path, src_dir = item
     try:
         own = spliced_contigs(work, acc)
         idx = index_of(src_dir)
@@ -1032,10 +1045,13 @@ def screen_genome_contigs(args):
         cache = contig_cache(work, acc)
         got = read_contig_cache(cache, key)
         if got is not None:
-            return got, "kept"
-        return write_contig_cache(cache, key, screen_contigs(path, idx, own, acc)), "screened"
+            return acc, (got, "kept"), None
+        with claimed_file(contig_claim(work, acc)) as held:
+            if not held or read_contig_cache(cache, key) is not None:
+                return acc, ELSEWHERE, None
+            return acc, (write_contig_cache(cache, key, screen_contigs(path, idx, own, acc)), "screened"), None
     except (OSError, EOFError, ValueError, zlib.error) as e:
-        return [], f"{type(e).__name__}: {e}"
+        return acc, None, f"{type(e).__name__}: {e}"
 
 
 def _size(path):
@@ -1045,40 +1061,73 @@ def _size(path):
         return 0
 
 
-def screen_all_contigs(work, genomes, src_dir, threads=1, log=print):
+def screen_all_contigs(work, genomes, src_dir, threads=1, log=print, share=None):
     """The contigs of genomes [(accession, its FASTA)] screened (screen_contigs; protal's sketch genomes:
-    protal_sketch.table_rows' accessions and paths), `threads` genomes at once by a pool of processes (util.ordered,
-    as package.collect reads the done genomes), the largest first; each genome's screen kept in
-    WORK/prokaryote_contigs/ and taken again, not made, while its key (contig_key: the index, the genome file's size,
-    its spliced contigs) is the same -> rows (CONTIG_COLUMNS, as text, in the genomes' order) of every contig a GTDB
-    genome holds hashes of, or None without the index (index() makes it). A genome that cannot be read is said, and
-    has no rows."""
+    protal_sketch.table_rows' accessions and paths), the largest first, `threads` genomes at once by a pool of
+    processes, each genome's result taken as it is ready (qc.shared_results; since 2026-12-09: until then in the
+    genomes' order, util.ordered, and the 2026-12-09 build's 59 other workers waited 40 minutes on its largest genome,
+    29.6 GB, one core's 86 minutes); each genome's screen kept in WORK/prokaryote_contigs/ and taken again, not made,
+    while its key (contig_key: the index, the genome file's size, its spliced contigs) is the same. share
+    (eukore_build.shared_pass's; since 2026-12-09): the genomes shared with the helper nodes (qc.write_pass), each
+    screened under its claim (contig_claim), those another node holds awaited -> rows (CONTIG_COLUMNS, as text, in the
+    genomes' order) of every contig a GTDB genome holds hashes of, or None without the index (index() makes it). A
+    genome that cannot be read is said, and has no rows."""
     folder = folder_of(src_dir)
     state = read_state(folder)
     if state is None or not os.path.isfile(os.path.join(folder, "hashes.npy")):
         log(f"prokaryote contigs: no index in {folder}: the sketch genomes' contigs not screened")
         return None
+    work, src_dir = os.path.abspath(work), os.path.abspath(src_dir)  # as a helper node finds them
     genomes = list(genomes)
     sizes = list(util.threaded(_size, [p for _a, p in genomes]))
     order = sorted(range(len(genomes)), key=lambda i: -sizes[i])  # the largest first: no genome of Gb last
     log(f"prokaryote contigs: {len(genomes):,} genomes' contigs ({sum(sizes) / 1e9:,.1f} GB) against GTDB "
-        f"{', '.join(state.get('gtdb_release') or [])} on {threads} processes")
+        f"{', '.join(state.get('gtdb_release') or [])} on {threads} processes"
+        + (", shared with the helper nodes" if share else ""))
     progress = util.Progress("genomes' contigs screened", [sizes[i] for i in order], log, 600, "GB", 1e9)
     out, hows, failed = [[] for _ in genomes], collections.Counter(), []
-    items = [(work, genomes[i][0], genomes[i][1], src_dir) for i in order]
-    for i, (got, how) in zip(order, util.ordered(screen_genome_contigs, items, max(1, min(threads, len(items))))):
-        ok = how in ("kept", "screened")
-        out[i] = got
-        hows[how if ok else "failed"] += 1
-        if not ok:
-            failed.append((genomes[i][0], how))
-        progress.step(sizes[i], failed=not ok, skipped=how == "kept")
+    items = [(work, genomes[i][0], os.path.abspath(genomes[i][1]), src_dir) for i in order]
+    at, keys = {acc: i for i, (acc, _p) in enumerate(genomes)}, {}
+
+    def made_elsewhere(acc):  # a genome another node screened: its rows under this index' key, or None
+        try:
+            if acc not in keys:
+                keys[acc] = contig_key(state, os.path.abspath(genomes[at[acc]][1]), spliced_contigs(work, acc))
+            return read_contig_cache(contig_cache(work, acc), keys[acc])
+        except OSError:  # its task, tried again here, says why
+            return None
+    end = share(f"{__name__}:screen_genome_contigs", (), items) if share else None
+    # forked as util.ordered's were (forked_pool: the final job's objects out of the workers' collections); one worker
+    # of its own where the helpers share the genomes (those they hold awaited by a pool's)
+    pool_of = util.forked_pool(threads) if threads > 1 else util.process_pool(1) if end else contextlib.nullcontext()
+    try:
+        with pool_of as pool:
+            results = qc.shared_results(pool, screen_genome_contigs, items, lambda t: t[1],
+                                        lambda t: made_elsewhere(t[1]) is not None, progress=progress) \
+                if pool else map(screen_genome_contigs, items)
+            for acc, got, why in results:
+                i, how = at[acc], "elsewhere"
+                if why is None and got == ELSEWHERE:
+                    got = made_elsewhere(acc)
+                    why = None if got is not None else "held by another node, not screened here"
+                elif why is None:
+                    got, how = got
+                if why:
+                    failed.append((acc, why))
+                    hows["failed"] += 1
+                else:
+                    out[i] = got
+                    hows[how] += 1
+                progress.step(sizes[i], failed=bool(why), skipped=how == "kept")
+    finally:
+        if end:
+            end()
     rows = [r for got in out for r in got]
     flagged = [r for r in rows if r["flagged"] == "t"]
     log(f"prokaryote contigs: {len(flagged):,} contigs of {len({r['accession'] for r in flagged}):,} genomes flagged "
         f"({sum(int(r['length']) for r in flagged) / 1e6:,.1f} Mb, a GTDB genome's DNA: left out of protal's sketch); "
-        f"{len(rows) - len(flagged):,} contigs with a few GTDB hashes not; {hows['screened']:,} genomes screened, "
-        f"{hows['kept']:,} kept from before")
+        f"{len(rows) - len(flagged):,} contigs with a few GTDB hashes not; {hows['screened']:,} genomes screened "
+        f"here, {hows['elsewhere']:,} by other nodes, {hows['kept']:,} kept (made before, or meanwhile)")
     if failed:
         log(f"WARNING: prokaryote contigs: {len(failed):,} genomes not read (e.g. {failed[:3]}): their contigs not "
             "screened")

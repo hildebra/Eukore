@@ -412,7 +412,7 @@ class TestContigs(unittest.TestCase):
         cache = ps.contig_cache(self.work, "GX")
         with open(cache) as fh:
             self.assertEqual(fh.readline().split("\t")[0], ps.CONTIG_KEY)
-        self.assertIn("1 genomes screened, 0 kept from before", "\n".join(said))
+        self.assertIn("1 genomes screened here, 0 by other nodes, 0 kept", "\n".join(said))
         summary = ps.contig_summary(rows)
         self.assertEqual((summary["contigs"], summary["genomes"], summary["bases"], summary["by_release"],
                           summary["spliced_kept"]), (2, 1, 110_000, {"232.0": 1, "226.0": 1}, 1))
@@ -420,7 +420,7 @@ class TestContigs(unittest.TestCase):
         with mock.patch.object(ps, "screen_contigs", side_effect=AssertionError("screened again")):
             said.clear()
             self.assertEqual(ps.screen_all_contigs(self.work, [("GX", self.path)], self.src, 1, said.append), rows)
-        self.assertIn("0 genomes screened, 1 kept from before", "\n".join(said))
+        self.assertIn("0 genomes screened here, 0 by other nodes, 1 kept", "\n".join(said))
         # by a pool of processes: the same rows
         os.remove(cache)
         self.assertEqual(ps.screen_all_contigs(self.work, [("GX", self.path)], self.src, 2, quiet), rows)
@@ -436,6 +436,48 @@ class TestContigs(unittest.TestCase):
         done_genome(self.work, "GX", [("1at2759", "Single", "old1", 10_001, 13_000, 2)])
         self.assertEqual(ps.flagged_contigs(ps.screen_all_contigs(self.work, [("GX", self.path)], self.src, 1, quiet)),
                          {})
+
+    def test_shared_with_helpers(self):
+        # since 2026-12-09 the genomes are shared with the helper nodes (qc.write_pass), each under its claim: a genome
+        # a helper holds is awaited, its rows read from its screen; the pass taken back at the end
+        import pickle  # noqa: PLC0415
+        import threading  # noqa: PLC0415
+        from eukore import qc  # noqa: PLC0415
+        mine = ps.screen_all_contigs(self.work, [("GX", self.path)], self.src, 1, quiet)
+        cache = ps.contig_cache(self.work, "GX")
+        os.remove(cache)
+        folder = os.path.join(self.work, "qc", "prokaryote_contigs_pass")
+        held = genomes.claim_file(ps.contig_claim(self.work, "GX"))  # a helper's
+        shared, taken_back, said = [], [], []
+
+        def helper():  # the helper's screen ends: its file written, its claim let go
+            key = ps.contig_key(self.idx.state, self.path, set())
+            ps.write_contig_cache(cache, key, ps.screen_contigs(self.path, self.idx, (), "GX"))
+            os.remove(held)
+
+        def share(run, args, items):
+            path = qc.write_pass(folder, run, args, items)
+            with open(path, "rb") as fh:
+                shared.append((run, args, pickle.load(fh)["items"]))
+            threading.Timer(0.3, helper).start()
+            return lambda: (qc.end_pass(folder), taken_back.append(1))
+        with mock.patch.object(qc, "PASS_POLL", 0.1):
+            rows = ps.screen_all_contigs(self.work, [("GX", self.path)], self.src, 1, said.append, share=share)
+        self.assertEqual(rows, mine)
+        # awaited, not screened here (taken as the helper's, or as kept where its file came between two looks)
+        self.assertIn("0 genomes screened here, ", "\n".join(said))
+        self.assertEqual((shared[0][0], shared[0][1]), ("eukore.prokaryote_screen:screen_genome_contigs", ()))
+        self.assertEqual(shared[0][2], [(os.path.abspath(self.work), "GX", os.path.abspath(self.path),
+                                         os.path.abspath(self.src))])
+        self.assertEqual(taken_back, [1])
+        self.assertFalse(os.path.exists(os.path.join(folder, qc.PASS)))
+        # a helper's part (qc.help_pass, the task by its name): the genome screened there, then kept here
+        os.remove(cache)
+        path = qc.write_pass(folder, *shared[0])
+        self.assertEqual(qc.help_pass(path, 1, said.append), (1, True))
+        said.clear()
+        self.assertEqual(ps.screen_all_contigs(self.work, [("GX", self.path)], self.src, 1, said.append), mine)
+        self.assertIn("0 genomes screened here, 0 by other nodes, 1 kept", "\n".join(said))
 
     def test_a_genome_not_read(self):
         bad = os.path.join(self.tmp.name, "GY.fna.gz")

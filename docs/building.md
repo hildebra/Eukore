@@ -420,7 +420,8 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
   over after 5 minutes, by a task that plans in its place; a plan that could not be written, e.g. on a full WORK,
   has each task make its own); with `--genomes_only` those that take a
   genome at a time under its claim (the backfill, the metadata, since 2026-11-11 the organelle genes and the gene
-  models' comparison), the others left to one run after them all (since
+  models' comparison; the package stage's organelle genes, gene models and, since 2026-12-09, contig screen are
+  shared with its `--qc_helpers` the same way), the others left to one run after them all (since
   2026-11-09; above). A failed rRNA extraction no longer fails its genome (since 2026-11-10: its calls were
   thrown away and made again by every run): the genome is done, `done.json` notes `rrna_failed`, and the backfill
   tries the rRNA again. A genome whose run fails has its reason noted in `WORK/failed/<accession>.txt` (with the
@@ -488,7 +489,11 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
   - since 2026-12-09 (format 9), with `--protal` and the prokaryote screen: screens the whole contigs of protal's
     sketch genomes against the same index (`prokaryote_screen.screen_all_contigs`, each genome's result kept in
     `WORK/prokaryote_contigs/`): a contig a GTDB genome holds is left out of protal's sketch whole
-    (`metadata/prokaryote_contigs.tsv`);
+    (`metadata/prokaryote_contigs.tsv`). The largest genomes first, each genome's result taken as it is ready (until
+    2026-12-09 in the genomes' order: the first 2026-12-09 final job's 59 other cores waited 40 minutes on its
+    largest genome, 29.6 GB, 86 minutes on one core); with `--qc_helpers` the genomes are shared with the helpers
+    too (`WORK/qc/prokaryote_contigs_pass/`, each genome under its claim, `WORK/prokaryote_contigs/.<accession>.claim`;
+    since 2026-12-09). About 0.34 GB of genome file a core-minute: the sketch genomes' 6.2 TB is ~300 core-hours;
   - since 0.2: aligns the copies' proteins to BUSCO's HMMs (hmmalign, `-t` loci at once; cached in `WORK/align`), places their introns,
     checks each genome's genetic code;
   - annotates the published rRNA reads (barrnap and ITSx over `-t` threads, 250 reads a batch);

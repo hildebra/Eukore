@@ -607,8 +607,10 @@ def protal_step(opts, collected, stages, screen_state=None):
             try:
                 rows, _missing = protal_sketch.table_rows(collected["genomes"], genome_file,
                                                           collected.get("dropped", ()))
-                contig_rows = prokaryote_screen.screen_all_contigs(opts.work, [(a, p) for _k, a, p in rows],
-                                                                   opts.sources, opts.threads, say)
+                # shared with the helper nodes (--qc_helpers; since 2026-12-09), each genome under its claim
+                contig_rows = prokaryote_screen.screen_all_contigs(
+                    opts.work, [(a, p) for _k, a, p in rows], opts.sources, opts.threads, say,
+                    share=shared_pass(opts, "prokaryote_contigs_pass"))
                 contigs = prokaryote_screen.flagged_contigs(contig_rows) if contig_rows is not None else None
             except Exception as e:  # noqa: BLE001  the sketch is made without it
                 say(f"WARNING: prokaryote contig screen failed ({type(e).__name__}: {e}): protal's sketch made with "

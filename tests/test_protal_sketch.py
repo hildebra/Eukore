@@ -392,6 +392,7 @@ class ProtalSketchTest(unittest.TestCase):
             self.assertEqual(contig_rows, screened)
             self.assertIn(YEAST, [a for a, _p in screen.call_args[0][1]])
             self.assertNotIn(POOR, [a for a, _p in screen.call_args[0][1]])  # collect's dropped: not sketched
+            self.assertIsNone(screen.call_args.kwargs["share"])  # no --qc_helpers: screened by this node alone
             self.assertEqual(([s for s, _t in stages], about["prokaryote_contigs"]),
                              (["prokaryote contig screen", "protal genome sketch"], 1))
             with open(os.path.join(w.work, ps.FOLDER, ps.POSITIONS)) as fh:
