@@ -63,6 +63,8 @@ import subprocess
 import sys
 import tempfile
 
+import numpy as np
+
 from . import copies as copies_mod
 from . import placement
 
@@ -457,18 +459,22 @@ def dust(seq, window=DUST_WINDOW, threshold=DUST_SCORE):
     n = len(seq)
     if n < window:
         return []
-    marked = []
     step = window // 2
-    for s in range(0, n - window + 1, step):
-        counts = collections.Counter(seq[i:i + 3] for i in range(s, s + window - 2))
-        score = sum(c * (c - 1) / 2 for c in counts.values()) / (window - 3)
-        if score > threshold:
-            marked.append((s, s + window))
+    starts = list(range(0, n - window + 1, step))
     if n % step and n > window:  # the tail
-        s = n - window
-        counts = collections.Counter(seq[i:i + 3] for i in range(s, n - 2))
-        if sum(c * (c - 1) / 2 for c in counts.values()) / (window - 3) > threshold:
-            marked.append((s, n))
+        starts.append(n - window)
+    # Each triplet one number (its characters' code points, 21 bits each), each window's triplets sorted (since
+    # 2026-12-10; until then a Counter a window, the same runs ~6x slower): a triplet seen c times is a run of c, whose
+    # k-th member pairs with the k - 1 before it, so the window's sum of c(c-1)/2 is the sum over its triplets of their
+    # place less their run's start. Integers until the division, as the Counter's sums were exact.
+    c = np.frombuffer(seq.encode("utf-32-le"), np.uint32).astype(np.int64)
+    rows = np.lib.stride_tricks.sliding_window_view(c[:-2] << 42 | c[1:-1] << 21 | c[2:], window - 2)[starts]
+    rows.sort(axis=1)
+    new = np.ones(rows.shape, bool)
+    new[:, 1:] = rows[:, 1:] != rows[:, :-1]
+    k = np.arange(window - 2, dtype=np.int32)
+    pairs = (k - np.maximum.accumulate(np.where(new, k, 0), axis=1)).sum(axis=1).tolist()
+    marked = [(s, s + window) for s, p in zip(starts, pairs) if p / (window - 3) > threshold]
     merged = []
     for a, b in sorted(marked):
         if merged and a <= merged[-1][1]:
@@ -480,15 +486,7 @@ def dust(seq, window=DUST_WINDOW, threshold=DUST_SCORE):
 
 def soft_runs(seq, min_len=SOFT_MIN):
     """Runs of lower-case bases (an assembly's soft mask) of min_len or more -> [(start, end)] 0-based."""
-    out, start = [], None
-    for i, c in enumerate(seq + "."):
-        if c.islower():
-            start = i if start is None else start
-        else:
-            if start is not None and i - start >= min_len:
-                out.append((start, i))
-            start = None
-    return out
+    return [m.span() for m in re.finditer("[a-z]+", seq) if m.end() - m.start() >= min_len]
 
 
 def on_copy(intervals, start, end, strand):

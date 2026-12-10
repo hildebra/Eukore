@@ -12,6 +12,7 @@ import functools
 import gzip
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -94,16 +95,7 @@ SHARED_VALUES = ("locus", "status", "strand", "cutoff", "copies", "exons", "quer
 
 def gap_runs(seq, min_run=GAP_MIN):
     """[(start, end)] of the runs of min_run Ns or more in a copy (0-based, end excluded)."""
-    out, i, seq = [], 0, seq.upper()
-    while True:
-        i = seq.find("N" * min_run, i)
-        if i < 0:
-            return out
-        j = i
-        while j < len(seq) and seq[j] == "N":
-            j += 1
-        out.append((i, j))
-        i = j
+    return [m.span() for m in re.finditer("N" * min_run + "N*", seq.upper())]  # a literal head: re's fast search
 
 
 def tier(low, medium, unverified):
