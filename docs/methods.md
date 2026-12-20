@@ -1136,3 +1136,103 @@ rounds does. tiara and FCS-GX stay off on the cluster (tiara's environment, FCS-
 screen sees only bacteria GTDB holds, a coverage or GC outlier it cannot see. Not measured before the HPC run: how
 many contigs of the listed species (sponges, brown algae, fish, plants) are flagged; `metadata/prokaryote_contigs.tsv`
 and the manifest's `inputs.prokaryote_contigs` say it after the rebuild.
+
+## The marker screen of the sketch genomes' contigs, format 10 (since 2026-12-20)
+
+The k-mer rule flags a contig of which one GTDB genome holds 10% of the k-mers of 31: a bacterium of a GTDB species or
+genus, about 93% ANI over the contig or more. A symbiont of a genus or family GTDB has not sampled shares no such
+k-mer. protal (2026-12-20) found one: the sea pansy *Renilla reniformis* (GCA_900177555.1) carries a Mycoplasmatales
+symbiont (Spiroplasma-like) whose marker genes are 40-78% identical to GTDB's nearest genus. The k-mer rule kept its
+contigs in the sketch, and protal's simulations of the host's reads alone gave false bacterial lines (near:Bacteria
+0.52, Bacilli 0.19). The marker screen (`eukore/prokaryote_markers.py`) is ribotal's host screen
+(`scripts/scenarios.py`'s `bacterial_contigs`, `build_protal_database.py`'s `host_screen_database`), its rule's
+constants the same.
+
+**The reference.** GTDB r232's bac120 and ar53 marker proteins of its species representatives
+(`genomic_files_reps/<set>_marker_genes_reps_r232.tar.gz`, ~10 GB, read packed as they stream), one representative a
+genus: the first accession, sorted, of each genus among the representatives of the release's metadata
+(`gtdb_representative` t; the packed files hold the representatives' proteins alone). Each protein is named
+`<order>|<accession>|<marker>`; DIAMOND's database `SOURCES/prokaryote_screen/markers.dmnd` is made once for those
+files (`markers.json`).
+
+**The query.** Each genome's contigs of 1 kb to under 10 Mb, the molecules whose FASTA titles name an organelle left
+out (`rrna.organelle_of`). A contig of 10 Mb or more is not searched: a prokaryote's ~120 markers cannot reach the
+rule's density there (one whole hit a 100 kb), so a chromosome-level assembly costs only its small contigs.
+
+**The search.** `diamond blastx -F 15 --range-culling --max-target-seqs 1 --evalue 1e-10` (frameshifts allowed, the
+best hit of each stretch of a contig, default sensitivity), `--outfmt 6 qseqid sseqid pident length slen`. DIAMOND
+reads and indexes its whole reference each run, so genomes of ~2 Gb of contigs go to one run.
+
+**The rule**, each genome on its own: only hits of 60 amino acids or more count; a hit is whole where it covers 80% or
+more of its protein (a prokaryote's genes have no introns to split them). Pass 1: a contig is a prokaryote's where one
+order holds 2 or more of its whole hits, at least half of them, and 1 or more a 100 kb of contig. Pass 2: also a contig
+whose whole hits all fall in an order pass 1 found on 2 or more contigs, where its whole hits are at least half of its
+hits: a symbiont's short contigs, a marker or two each. Identity does not decide: the host's genes of bacterial or
+archaeal origin (Hsp70, EF-Tu, ribosomal proteins) match GTDB's markers at 60-85%, often whole, but scatter over many
+orders (in the calibration's animals and plants 100-160 orders at 0.25 whole hits a Mb or fewer; in the small protist
+genomes below up to 12 a Mb, over 46-109 orders), while a symbiont's genes cluster in one order. A contig holding a BUSCO or marker copy with introns is the eukaryote's own and
+never flagged, as with the k-mer rule; nor is a contig the organelle pass found an organelle's genes on (its
+`WORK/organelle/assembly/<accession>.tsv`): a plastid genome encodes ribosomal proteins of a cyanobacterial order.
+
+**Calibration** (protal, 2026-12-20, ribotal's reference of r226's genera): 21 of the sea pansy's 28 Mycoplasmatales
+contigs (0.33 Mb), nothing in a tunicate, a sponge, *C. elegans*, *Arabidopsis* or *Drosophila*.
+
+**Protists, fungi and algae** (2026-12-20, the same reference, DIAMOND 2.2.8 `-b 2`, one run of 896 Mb): 21 genomes
+rich in gene transfer, small and fragmented, or with known endosymbionts.
+
+| genome | Mb searched | contigs | whole hits | orders | a Mb | flagged |
+|---|---|---|---|---|---|---|
+| *Phaeodactylum tricornutum* GCA_000150955.2 | 27.4 | 84 | 158 | 104 | 5.8 | 0 |
+| *Thalassiosira pseudonana* GCA_000149405.2 | 32.4 | 64 | 159 | 109 | 4.9 | 0 |
+| *Fragilariopsis cylindrus* GCA_900095095.1 | 69.0 | 1,011 | 210 | 106 | 3.0 | 0 |
+| *Leishmania major* GCA_000002725.2 | 32.9 | 36 | 100 | 73 | 3.0 | 0 |
+| *Bodo saltans* GCA_001460835.1 | 39.8 | 2,155 | 105 | 67 | 2.6 | 1 (8 kb) |
+| *Blastocystis* ST1 GCA_027406365.1 | 12.6 | 1,637 | 107 | 82 | 8.5 | 0 |
+| *Blastocystis* ST4 GCA_000963395.1 | 11.5 | 849 | 124 | 88 | 10.7 | 0 |
+| *Dictyostelium discoideum* GCA_000004695.1 | 34.1 | 39 | 111 | 74 | 3.3 | 0 |
+| *Saccharomyces cerevisiae* GCA_000146045.2 | 12.1 | 16 | 141 | 86 | 11.7 | 0 |
+| *Nannochloropsis granulata* GCA_004335405.1 | 27.7 | 2,878 | 120 | 85 | 4.3 | 0 |
+| *Naegleria gruberi* GCA_000004985.1 | 41.0 | 784 | 147 | 93 | 3.6 | 0 |
+| *Giardia* assemblage B GCA_001543975.1 | 10.4 | 478 | 71 | 54 | 6.8 | 0 |
+| *Paramecium caudatum* GCA_000715435.1 | 30.4 | 637 | 109 | 68 | 3.6 | 0 |
+| *Euplotes focardii* GCA_001880345.2 | 41.2 | 18,952 | 101 | 73 | 2.5 | 0 |
+| *Acanthamoeba* sp. SK_2022c GCA_027944975.1 | 3.7 | 1,147 | 90 | 18 | 24.0 | 16 (1.38 Mb) |
+| *Acanthamoeba castellanii* Neff GCA_000313135.1 | 42.0 | 384 | 84 | 61 | 2.0 | 0 |
+| *Rhizopus microsporus* GCA_002708625.1 | 26.0 | 131 | 158 | 92 | 6.1 | 0 |
+| *Linnemannia elongata* NVP64 GCA_036320915.1 | 51.2 | 33 | 105 | 71 | 2.1 | 0 |
+| *Geosiphon pyriformis* GCA_016748015.1 | 128.3 | 792 | 80 | 59 | 0.6 | 0 |
+| *Ectocarpus* sp. 5 GCA_964200545.2 | 170.7 | 20,035 | 6 | 6 | 0.04 | 0 |
+| *Plasmodium falciparum* FCC-2 GCA_000150375.1 | 12.4 | 4,202 | 53 | 46 | 4.3 | 0 |
+
+The hosts' whole hits, 0.04 to 12 a Mb (the Acanthamoeba SK_2022c's 24 with its bacterium's), scatter over 6 to 109
+orders, and no host contig was taken: the diatoms,
+kinetoplastids, Blastocystis, the ciliates, the brown alga and Plasmodium alike. The two genomes flagged hold real
+bacteria: the Acanthamoeba assembly's 16 contigs (14 by pass 1, 2 by pass 2, up to 186 kb and 10 whole hits each) are
+a Brevundimonas (Caulobacterales; 69 of its 74 hits on GTDB's Brevundimonas, median 86% identity), and Bodo's contig
+holds the bacterial rnc-era pair at 92-96% identity to a GTDB genome of the order UBA6184. Pass 2 added nothing in the
+fragmented assemblies (Euplotes' 18,952 contigs, Ectocarpus' 20,035, Plasmodium FCC-2's 4,202, Nannochloropsis'
+2,878), only the Acanthamoeba's two contigs of the order pass 1 had found 14 times. Not shown: the known endosymbionts
+of these species (Linnemannia NVP64's Mycoavidus, Rhizopus microsporus' Mycetohabitans, Paramecium's and Euplotes'
+bacteria) are not in these assemblies, submitted apart or screened out by NCBI, so none was there to find; and an
+untitled plastid contig the organelle pass did not find (in a species whose organelles RefSeq holds, which the pass
+does not search) could be taken for a cyanobacterium's: none was among these genomes.
+
+**The build's own module on real files** (2026-12-20, `prokaryote_markers.reference` and `screen_all` with DIAMOND
+2.2.8; r226's marker files, the one release here, in place of r232's): the reference of GTDB r226's 143,614
+representatives took 29,405 genomes, one a genus, 2,855,424 proteins in 2,164 orders, in 141 s (the 7.3 GB of packed
+files read as they stream, then `makedb`). One run of the sea pansy, the Acanthamoeba and Bodo (135 Mb) took 129 s on
+6 threads. The sea pansy: 21 contigs (0.32 Mb), 20 of protal's 28 Mycoplasmatales contigs and one more whose one
+marker gene, whole here, is a Mycoplasmatales' at 54% (protal's reference aligned 68% of its protein); one of the 21
+is taken for Erysipelotrichales, another order of Bacilli (which genome stands for a genus decides where a divergent
+symbiont's best hits fall). The Acanthamoeba: 15 of the 16 Brevundimonas contigs; Bodo: the same contig. Run again,
+the three genomes' hits were taken as kept, nothing searched.
+
+**Cost.** One run of the 21 genomes' 896 Mb took 3,255 core-seconds (3.6 a Mb; 571 s on 6 threads, 8.2 GB at its peak
+with `-b 2`); the sea pansy alone, 91.5 Mb, 4.5-4.9 a Mb (`-b 2`, `-b 0.5`; 2.4-3.8 GB), and 2.7 a Mb with `--fast`
+(21 of its 28 contigs, as at default sensitivity). Estimated from a random 600 of NCBI's assembly reports, the
+package's ~28,700 representatives hold 5.6-11.1 Tb in contigs under 10 Mb (every sketch genome, 69,263, 10.9-22.5
+Tb): ~5,600-11,100 core-hours at default sensitivity the first time, against ~300 for the k-mer rule. Each genome's
+hits are kept in `WORK/prokaryote_markers/` under the reference's key, the search's settings, the genome file's size
+and the step's MAJOR, and the rule is applied as they are read, so a rebuild searches only new or changed genomes and
+a change to the rule none. The runs are shared with the helper nodes, one at a time on each on all its cores
+(`qc.write_pass`' `at_once`).

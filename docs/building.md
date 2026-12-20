@@ -530,6 +530,20 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
     largest genome, 29.6 GB, 86 minutes on one core); with `--qc_helpers` the genomes are shared with the helpers
     too (`WORK/qc/prokaryote_contigs_pass/`, each genome under its claim, `WORK/prokaryote_contigs/.<accession>.claim`;
     since 2026-12-09). About 0.34 GB of genome file a core-minute: the sketch genomes' 6.2 TB is ~300 core-hours;
+  - since 2026-12-20 (format 10), with `--protal`, unless `--no_prokaryote_screen` or `--no_marker_screen`: searches
+    the same genomes' contigs of 1 kb to under 10 Mb by DIAMOND blastx against GTDB r232's marker proteins, one
+    representative a genus (`eukore/prokaryote_markers.py`; the reference `SOURCES/prokaryote_screen/markers.dmnd`,
+    made once from the fetch stage's marker files and the release's metadata); a contig whose marker genes cluster in
+    one GTDB order is left out of protal's sketch whole too (`metadata/prokaryote_contigs.tsv`'s `rule` `markers`;
+    which genomes each screen searched: `metadata/prokaryote_screened.tsv`). Genomes of ~2 Gb of contigs a DIAMOND
+    run, the largest first, on `-t` threads, DIAMOND's block size by the node's memory (`-b` 2 at ~24 GB: ~8 GB at its
+    peak); with `--qc_helpers` the runs are shared with the helpers, one at a time on each, on all its cores
+    (`WORK/qc/prokaryote_markers_pass/`, each run under its claim, `WORK/prokaryote_markers/.<run>.claim`). Each
+    genome's hits are kept in `WORK/prokaryote_markers/<accession>.tsv` and the rule applied as they are read, so a
+    rebuild searches only genomes new or changed. About 3.6 core-seconds a Mb searched (2026-12-20, 21 protist,
+    fungal and algal genomes, 896 Mb: 571 s on 6 threads): the representatives' contigs under 10 Mb, ~5.6-11.1 Tb, are
+    ~5,600-11,100 core-hours the first time. Without DIAMOND or GTDB's marker files it is said and the contigs are
+    judged by the k-mer rule alone;
   - since 0.2: aligns the copies' proteins to BUSCO's HMMs (hmmalign, `-t` loci at once; cached in `WORK/align`), places their introns,
     checks each genome's genetic code;
   - annotates the published rRNA reads (barrnap and ITSx over `-t` threads, 250 reads a batch);
@@ -616,6 +630,7 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
 | `--sourmash PATH`, `--no_sketches` | `sourmash` on the PATH | sourmash, which sketches each genome before the prune (`metadata/sketches.zip`); without sketches no same-species merge |
 | `--no_species_merge` | merged | no same-species merge (since 2026-11-20: an isolate-named species whose genome is 95% ANI or more to a named species' of its genus, 70% or more of it held there, is filed under that species; named pairs and hybrids left to review; `metadata/species_merges.tsv`, `eukore/same_species.py`): every NCBI species its own, as before |
 | `--no_prokaryote_screen` | screened | no prokaryote screen of the copies' windows (since 2026-11-28: GTDB r226's species representatives' sourmash sketches, ~3.7 GB, and metadata, ~230 MB, which the fetch stage downloads into `SOURCES/prokaryote_screen/`; `busco/copies.tsv`'s `prokaryote`, `prokaryote_screen.tsv`; since 2026-12-09 r232's too: YACHT's index of their sourmash sketches from Zenodo, 5.1 GB, as sourmash publishes none, and ~230 MB of metadata; with `--protal` the sketch genomes' contigs, `metadata/prokaryote_contigs.tsv`); also no such download. Where a release's file is not served (or a page comes in its place, such as a host's maintenance page: removed, and fetched again by the next fetch), the fetch says so and goes on: `tools/gtdb_sketches.sh` makes a release's sketches from GTDB's genomes (r232's: ~192 GB download, then one sketch a genome on all cores), into `SOURCES/prokaryote_screen/` |
+| `--no_marker_screen` | screened | no marker screen of protal's sketch genomes' contigs (since 2026-12-20, with `--protal` and the prokaryote screen: DIAMOND blastx of each contig of 1 kb to under 10 Mb against GTDB r232's bac120 and ar53 marker proteins, one representative a genus; a contig whose marker genes cluster in one GTDB order is left out of protal's sketch, `metadata/prokaryote_contigs.tsv`'s `rule` `markers`; ~5,600-11,100 core-hours the first time, then only new genomes); also no download of GTDB's marker genes (r232's ~10 GB into `SOURCES/prokaryote_screen/`; the k-mer screen's metadata names their genomes' orders) |
 | `--no_species_pairs` | listed | no species pairs table (since 2026-11-28: `metadata/species_pairs.tsv`, the pairs whose copies are 98% alike or more across genera), nor protal's species groups (`metadata/species_groups.tsv`, since 2026-12-09), nor isolate twins dropped |
 | `--keep_isolate_twins` | dropped | keeps every isolate-named species twinned with another species (since 2026-12-09: an isolate 98% alike or more over 64 shared loci to a named species the same-species merge did not take, and all but one of a group of isolates twinned only with each other, are dropped; `metadata/species_dropped.tsv`) |
 | `--amend_fetch` | | with `--stage amend`: only GTDB's sketches and the package's genomes protal's sketch takes that are not in `--genomes` (the prune deleted them) fetched, `--downloads` at a time: a download node's job before `--stage amend` itself |
@@ -730,6 +745,9 @@ the organelle searches' thresholds), a changed value makes its results again as 
 | `organelle_candidates`, `organelle_one` | 1.0 | an assembly's search of its candidate contigs, and of one organelle a molecule |
 | `midori2_choice`, `reference_screen` | 1.0 | the MIDORI2 records screened and the screen's result, `WORK/reference_screen/<key>/` |
 | `prokaryote_screen_index` | 1.0 | the prokaryote screen's index of GTDB's sketches, `SOURCES/prokaryote_screen/` (its `state.json`'s `version`) |
+| `prokaryote_contigs` | 1.0 | each sketch genome's contig screen by the k-mer rule, `WORK/prokaryote_contigs/<accession>.tsv` (in its key) |
+| `prokaryote_markers_reference` | 1.0 | the marker screen's DIAMOND reference, `SOURCES/prokaryote_screen/markers.dmnd` (its `markers.json`'s `version`; since 2026-12-20) |
+| `prokaryote_markers` | 1.0 | each sketch genome's DIAMOND hits of the marker screen, `WORK/prokaryote_markers/<accession>.tsv` (in its key; the rule is applied as they are read: a change to it searches nothing again; since 2026-12-20) |
 
 A step that had no version before 2026-11-19 (`protein_rows`, `ssu_models`, `ssu_regions`) takes its MAJOR into
 its files' names from 2 on (`.v2`), so that its results kept until then stay good at 1. The steps whose results are
@@ -746,6 +764,7 @@ backfilled steps, the rRNA donors, the release's downloads) have no version yet:
 | `WORK/sources/` (or `--sources`) | the sources, with their versions and checks (`source.json`, `labels.json`, ...) |
 | `WORK/done/<accession>.zip` (`WORK/done/<accession>/` before 2026-11-10 and with `--done_folders`) | each genome's calls (`loci.tsv`, `copies.fna`, `features.tsv`), windows, rRNA (`rrna.tsv`), FCS-GX's ranges; for a species of BUSCO's dataset, its calls made without its own proteins (`held_out.tsv`, the OrthoDB benchmark's) |
 | `WORK/organelle/`, `WORK/published/` | the organelle genes' searches; the published rRNA reads' annotation |
+| `WORK/prokaryote_contigs/`, `WORK/prokaryote_markers/` | with `--protal`: each sketch genome's contig screen by the k-mer rule (since 2026-12-09) and its DIAMOND hits of the marker screen (since 2026-12-20) |
 | `WORK/protal_sketch/` | since 2026-11-19, with `--protal`: protal's genome sketch (`protal_sketch.bin`), the genome table and gene positions it was made from (`genomes.tsv`, `gene_positions.tsv`), its key (`key.json`) and protal's output (`sketch.log`); a rerun reuses it where the key is the same, or where the genomes it was made from have been pruned since (said stale). Since 2026-12-09, with `--protal_job`, `job/`: the package stage's request to the sketch job (`request.json`), the job's id (`job.json`) and its end (`end.json`) |
 
 ### The evaluation bundle

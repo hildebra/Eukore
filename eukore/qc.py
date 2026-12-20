@@ -945,13 +945,16 @@ PASS_POLL = SEARCH_POLL  # seconds between the final job's looks at the items ot
 ELSEWHERE = "elsewhere"  # organelle.ELSEWHERE's: a task's result where another node holds its item or made it
 
 
-def write_pass(folder, run, args, items):
+def write_pass(folder, run, args, items, at_once=None):
     """A pass' tasks shared with the helpers: run, 'module:function' (importable by a helper: eukore's modules, or
-    eukore_build's from the checkout the helper runs in), called as run(*args, item) -> its file."""
+    eukore_build's from the checkout the helper runs in), called as run(*args, item) -> its file. at_once (since
+    2026-12-20): the tasks a helper runs at a time, each then on its share of the node's cores (a task of many threads:
+    the marker screen's DIAMOND runs); None: one a thread."""
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, PASS)
     with open(util.part_of(path), "wb") as fh:
-        pickle.dump({"run": run, "args": tuple(args), "items": list(items)}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        pickle.dump({"run": run, "args": tuple(args), "items": list(items), "at_once": at_once}, fh,
+                    protocol=pickle.HIGHEST_PROTOCOL)
     os.replace(util.part_of(path), path)
     return path
 
@@ -1020,10 +1023,10 @@ def shared_results(pool, task, items, key_of, finished, wait=True, progress=None
 
 
 def help_pass(path, threads, log=print, busy=lambda: False, poll=SEARCH_POLL):
-    """A helper's share of a pass (its file at path): its tasks run `threads` at a time, in the pass' order (the
-    largest first), each under its item's claim (the task's own), till none is left or busy() (searches of loci
-    waiting: the final job's next step waits on those) or the pass is taken back -> (tasks made here, whether every
-    task was tried)."""
+    """A helper's share of a pass (its file at path): its tasks run `threads` at a time (fewer where the pass says
+    at_once: write_pass'), in the pass' order (the largest first), each under its item's claim (the task's own), till
+    none is left or busy() (searches of loci waiting: the final job's next step waits on those) or the pass is taken
+    back -> (tasks made here, whether every task was tried)."""
     try:
         with open(path, "rb") as fh:
             got = pickle.load(fh)
@@ -1035,14 +1038,15 @@ def help_pass(path, threads, log=print, busy=lambda: False, poll=SEARCH_POLL):
     name = os.path.basename(os.path.dirname(path))
     task = functools.partial(run_task, got["run"], got["args"])
     items, made, failed, stopped = iter(got["items"]), 0, 0, False
+    width = max(1, min(threads, got.get("at_once") or threads))  # tasks at a time (write_pass' at_once)
     began = time.time()
-    with util.process_pool(threads) as pool:
+    with util.process_pool(width) as pool:
         running = set()
         while True:
             if not stopped and (busy() or not os.path.exists(path)):
                 stopped = True
             if not stopped:
-                running |= {pool.submit(task, item) for item in itertools.islice(items, max(0, threads - len(running)))}
+                running |= {pool.submit(task, item) for item in itertools.islice(items, max(0, width - len(running)))}
             if not running:
                 break
             done, running = concurrent.futures.wait(running, timeout=poll,

@@ -936,7 +936,7 @@ class PackageTest(unittest.TestCase):
                 manifest = json.load(fh)
             counts = manifest["counts"]
             self.assertEqual((manifest["format"], counts["species_rrna_only"], counts["species_organelle_only"],
-                              counts["species_organelle_only_by_organelle"]), (9, 2, 2, {"mitochondrion": 2}))  # 9 since 2026-12-09
+                              counts["species_organelle_only_by_organelle"]), (10, 2, 2, {"mitochondrion": 2}))  # 10 since 2026-12-20
             self.assertEqual(counts["rrna_sources"], {"EUKARYOME": {"high": 2, "medium": 1}})
             self.assertEqual(counts["rrna_ranks"]["family"], {"medium": 1})
             self.assertEqual(manifest["inputs"]["eukaryome_taxonomy"]["version"], "2.1")

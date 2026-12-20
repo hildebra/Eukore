@@ -6,7 +6,10 @@ the fetch going on where a release's sketches are not served or a host's page co
 out of the index), a genome's contigs screened (a bacterium's of either release flagged, a eukaryote's not, one
 holding a copy with introns never), each genome's screen kept and made again under another index, the flagged
 contigs' whole spans in protal's gene positions (the sketch made again with them), and the sketches made from GTDB's
-genomes by the tool. Those needing sourmash are skipped without it.
+genomes by the tool. Those needing sourmash are skipped without it. Since 2026-12-20 the marker screen too
+(eukore/prokaryote_markers.py, a stand-in DIAMOND): its reference of one representative a genus, its rule's passes and
+thresholds, the contigs searched, each genome's hits kept, its rows joined with the k-mer rule's, the batches shared
+with the helper nodes.
 
     python3 -m unittest discover -s tests -t tests
 """
@@ -15,6 +18,7 @@ import collections
 import functools
 import gzip
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -32,8 +36,10 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
-from eukore import genomes, prokaryote_screen as ps, protal_sketch  # noqa: E402
+from eukore import genomes, organelle, prokaryote_markers as pm, prokaryote_screen as ps, protal_sketch, qc  # noqa: E402
+import fixtures  # noqa: E402
 import test_protal_fixes as pf  # noqa: E402
+from test_shared_pass import thread_pool  # noqa: E402
 
 HAS_SOURMASH = importlib.util.find_spec("sourmash") is not None
 R226, R232 = ps.RELEASES
@@ -491,6 +497,266 @@ class TestContigs(unittest.TestCase):
         # no index: None, said
         with tempfile.TemporaryDirectory() as empty:
             self.assertIsNone(ps.screen_all_contigs(self.work, [("GX", self.path)], empty, 1, said.append))
+
+
+# The marker screen's stand-in GTDB (r232's file names): its species representatives' marker proteins, one genome a
+# genus chosen (MYCO, not MYCO_TWIN of its genus, nor NOT_REP, which is no representative and has no proteins)
+MYCO, MYCO_TWIN, NOT_REP = "RS_GCF_000000010.1", "RS_GCF_000000020.1", "GB_GCA_000000005.1"
+RHIZO, ENTERO, BACI, ARCH = "RS_GCF_000000030.1", "RS_GCF_000000040.1", "RS_GCF_000000050.1", "GB_GCA_000000060.1"
+LINEAGES = {MYCO: "d__Bacteria;p__Bacillota;c__Bacilli;o__Mycoplasmatales;f__Mycoplasmataceae;g__Spiroplasma;s__S a",
+            MYCO_TWIN: "d__Bacteria;p__Bacillota;c__Bacilli;o__Mycoplasmatales;f__Mycoplasmataceae;g__Spiroplasma;s__S b",
+            NOT_REP: "d__Bacteria;p__Bacillota;c__Bacilli;o__Mycoplasmatales;f__Mycoplasmataceae;g__Spiroplasma;s__S c",
+            RHIZO: TAXONOMY + "s__Brucella melitensis",
+            ENTERO: "d__Bacteria;p__Pseudomonadota;c__Gammaproteobacteria;o__Enterobacterales;f__E;g__Escherichia;s__E",
+            BACI: "d__Bacteria;p__Bacillota;c__Bacilli;o__Bacillales;f__Bacillaceae;g__Bacillus;s__Bacillus x",
+            ARCH: "d__Archaea;p__Methanobacteriota;c__Methanobacteria;o__Methanobacteriales;f__M;g__Methanobrevibacter;"
+                  "s__M x"}
+MARKERS = {"bac120": ["TIGR00001", "TIGR00002", "PF00003.1", "PF00004.2"], "ar53": ["PF00005.3"]}
+REPS = {"bac120": [MYCO, MYCO_TWIN, RHIZO, ENTERO, BACI], "ar53": [ARCH]}
+
+
+def marker_protein(acc, marker):
+    """A genome's protein of a marker: 120 amino acids of its own."""
+    return fixtures.protein(int(acc.split("_")[2].split(".")[0]) * 100 + sum(map(ord, marker)))
+
+
+def write_markers(src_dir):
+    """The stand-in GTDB's marker genes (its two packed files, faa and fna members, proteins ending in *) and its
+    metadata (gtdb_representative) in SOURCES/prokaryote_screen/, as prokaryote_markers.reference_files names them."""
+    folder = ps.folder_of(src_dir)
+    os.makedirs(folder, exist_ok=True)
+    for (s, markers), (name, _url) in zip(MARKERS.items(), pm.source_files()):
+        with tarfile.open(os.path.join(folder, name), "w:gz") as tar:
+            for marker in markers:
+                for part, text in (("fna", ">x\nACGT\n"),
+                                   ("faa", "".join(f">{a}\n{marker_protein(a, marker)}*\n" for a in REPS[s]))):
+                    data = text.encode()
+                    info = tarfile.TarInfo(f"{name[:-7]}/{part}/{marker}.{part}")
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+    for s, name in zip(MARKERS, pm.RELEASE.metadata):
+        with gzip.open(os.path.join(folder, name), "wt") as fh:
+            fh.write("accession\tgtdb_representative\tgtdb_taxonomy\tncbi_genome_category\n")
+            for acc in ([NOT_REP] if s == "bac120" else []) + REPS[s]:
+                fh.write(f"{acc}\t{'f' if acc == NOT_REP else 't'}\t{LINEAGES[acc]}\tnone\n")
+
+
+def coding(acc, marker, half=False):
+    """A genome's marker gene as a contig holds it (whole, or its first half alone)."""
+    p = marker_protein(acc, marker)
+    return fixtures.cds_of(p[:len(p) // 2] if half else p)
+
+
+filler = pf.seq_of  # random bases (n, seed)
+
+
+# a host's genome: a symbiont's contigs (two of 3 and 2 Mycoplasmatales markers, whole: pass 1; one of a whole and a
+# half: pass 2), the host's own (4 markers of 4 orders, whole; a Mycoplasmatales marker whole beside two halves of
+# others), an organelle the organelle pass found (3 Enterobacterales markers), and contigs not searched: a titled
+# mitochondrion, one too large (MAX_CONTIG patched to 30 kb), one too short
+B, A = "bac120", "ar53"
+MARKER_CONTIGS = [
+    ("sym1 a symbiont", filler(2000, 1) + coding(MYCO, "TIGR00001") + filler(800, 2) + coding(MYCO, "TIGR00002")
+     + filler(800, 3) + coding(MYCO, "PF00003.1") + filler(2000, 4)),
+    ("sym2", filler(1500, 5) + coding(MYCO, "PF00004.2") + filler(900, 6) + coding(MYCO, "TIGR00001") + filler(1500, 7)),
+    ("sym3", filler(1200, 8) + coding(MYCO, "TIGR00002") + filler(700, 9) + coding(MYCO, "PF00003.1", half=True)
+     + filler(1200, 10)),
+    ("host1", filler(3000, 11) + coding(RHIZO, "TIGR00001") + filler(3000, 12) + coding(ENTERO, "TIGR00002")
+     + filler(3000, 13) + coding(BACI, "PF00003.1") + filler(3000, 14) + coding(ARCH, "PF00005.3") + filler(3000, 15)),
+    ("host2", filler(2000, 16) + coding(MYCO, "PF00004.2") + filler(2000, 17) + coding(RHIZO, "TIGR00002", half=True)
+     + filler(2000, 18) + coding(BACI, "TIGR00001", half=True) + filler(2000, 19)),
+    ("cand1", filler(1000, 20) + coding(ENTERO, "TIGR00001") + coding(ENTERO, "PF00003.1")
+     + coding(ENTERO, "PF00004.2") + filler(1000, 21)),
+    ("mt1 mitochondrion, complete genome", coding(MYCO, "TIGR00001") + coding(MYCO, "TIGR00002")
+     + coding(MYCO, "PF00004.2") + filler(2000, 22)),
+    ("big1", filler(30_000, 23) + coding(MYCO, "TIGR00001") + coding(MYCO, "TIGR00002") + coding(MYCO, "PF00004.2")),
+    ("short1", coding(MYCO, "TIGR00001")[:600]),
+]
+SEARCHED = ["sym1", "sym2", "sym3", "host1", "host2", "cand1"]
+
+
+@mock.patch.object(pm, "MAX_CONTIG", 30_000)
+class TestMarkers(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.src, self.work = os.path.join(self.tmp.name, "src"), os.path.join(self.tmp.name, "work")
+        self.bin = os.path.join(self.tmp.name, "bin")
+        os.makedirs(self.bin)
+        self.diamond = fixtures.diamond(self.bin)
+        self.calls = functools.partial(fixtures.diamond_calls, self.bin)
+        write_markers(self.src)
+        with open(os.path.join(self.tmp.name, "GX.fna"), "w") as fh:  # a plain FASTA (gzipped ones: the k-mer tests)
+            fh.writelines(f">{name}\n" + "".join(seq[i:i + 70] + "\n" for i in range(0, len(seq), 70))
+                          for name, seq in MARKER_CONTIGS)
+        self.path = fh.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_reference(self):
+        said = []
+        state = pm.reference(self.src, self.diamond, 1, said.append)
+        # one representative a genus: the Spiroplasma's first representative, not its twin nor the genome that is none
+        self.assertEqual((state["genomes"], state["orders"], state["proteins"], state["release"]), (5, 5, 17, "232.0"))
+        with open(os.path.join(ps.folder_of(self.src), pm.REFERENCE)) as fh:  # the stand-in's database: its FASTA
+            text = fh.read()
+        self.assertIn(f">o__Mycoplasmatales|{MYCO}|TIGR00001\n{marker_protein(MYCO, 'TIGR00001')}\n", text)
+        self.assertIn(f">o__Methanobacteriales|{ARCH}|PF00005.3\n", text)
+        self.assertNotIn(MYCO_TWIN, text)
+        self.assertNotIn("*", text)
+        self.assertEqual(self.calls(), {"makedb": 1, "blastx": 0})
+        # kept: made once for its files
+        self.assertEqual(pm.reference(self.src, self.diamond, 1, said.append), state)
+        self.assertEqual(self.calls()["makedb"], 1)
+        # another release's metadata (another size): made again
+        meta = os.path.join(ps.folder_of(self.src), pm.RELEASE.metadata[1])
+        with gzip.open(meta, "at") as fh:
+            fh.write(f"GB_GCA_000000070.1\tf\t{LINEAGES[ARCH]}\tnone\n")
+        self.assertEqual(pm.reference(self.src, self.diamond, 1, said.append)["genomes"], 5)
+        self.assertEqual(self.calls()["makedb"], 2)
+        # a marker file missing: no reference, no screen (said why)
+        os.remove(os.path.join(ps.folder_of(self.src), pm.source_files()[1][0]))
+        self.assertIsNone(pm.reference(self.src, self.diamond, 1, said.append))
+        found, why = pm.screen_all(self.work, [("GX", self.path)], self.src, 1, said.append, diamond=self.diamond)
+        self.assertIsNone(found)
+        self.assertIn("no GTDB marker genes", why)
+
+    def test_rule(self):
+        def hits(contig, bases, *orders, aligned=120):
+            return [(contig, bases, aligned, 120, o, "m", 70.0) for o in orders]
+        found = (hits("a", 200_000, "o__X", "o__X")             # pass 1: 2 whole hits, 1 a 100 kb
+                 + hits("b", 200_001, "o__X", "o__X")           # too sparse for pass 1; pass 2: all in a resident order
+                 + hits("c", 5_000, "o__X", "o__X", "o__Y", "o__Y")  # half of its whole hits: pass 1, X before Y
+                 + hits("d", 5_000, "o__X", "o__X", "o__Y", "o__Z", "o__Z")  # X holds under half
+                 + hits("e", 5_000, "o__X") + hits("e", 5_000, "o__Y", aligned=60)  # pass 2: whole hits half its hits
+                 + hits("f", 5_000, "o__X") + hits("f", 5_000, "o__Y", "o__Y", aligned=60)  # whole under half
+                 + hits("g", 5_000, "o__X") + hits("g", 5_000, "o__X", "o__X", aligned=59)  # under 60 aa not counted
+                 + hits("h", 5_000, "o__Y", "o__Y", "o__Y")      # pass 1 (X found on a and c: resident; Y on h alone)
+                 + hits("i", 5_000, "o__Y", aligned=95))          # no whole hit: none
+        self.assertEqual(pm.rule(found), {"a": ("o__X", 2, 2, 1), "b": ("o__X", 2, 2, 2), "c": ("o__X", 4, 2, 1),
+                                          "e": ("o__X", 2, 1, 2), "g": ("o__X", 1, 1, 2), "h": ("o__Y", 3, 3, 1)})
+        # an organelle the organelle pass found: its hits counted nowhere (X then on a alone: b, e and g not resident)
+        self.assertEqual(pm.rule(found, exempt={"c"}), {"a": ("o__X", 2, 2, 1), "h": ("o__Y", 3, 3, 1)})
+
+    def test_screen_all(self):
+        said = []
+        found, state = pm.screen_all(self.work, [("GX", self.path)], self.src, 1, said.append, diamond=self.diamond)
+        hits, contigs, bases = found["GX"]
+        # the organelle titled, the contig of MAX_CONTIG or more and the one under MIN_CONTIG not searched
+        self.assertEqual(contigs, len(SEARCHED))
+        self.assertEqual(bases, sum(len(s) for n, s in MARKER_CONTIGS if n.split()[0] in SEARCHED))
+        self.assertEqual(sorted({h[0] for h in hits}), sorted(SEARCHED))
+        self.assertIn("1 to search", "\n".join(said))
+        self.assertEqual(self.calls(), {"makedb": 1, "blastx": 1})
+        # the rule applied as the rows are made: the symbiont's contigs, the host's not; the organelle the organelle
+        # pass found (its file's seqids) left out
+        self.assertEqual(pm.organelle_contigs(self.work, "GX"), set())
+        folder = os.path.join(self.work, "organelle", "assembly")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "GX.tsv"), "w") as fh:
+            fh.write("#searched\tx\n" + "\t".join(organelle.ASSEMBLY_COLUMNS) + "\n"
+                     + "\t".join("cand1" if c == "seqid" else "-" for c in organelle.ASSEMBLY_COLUMNS) + "\n")
+        self.assertEqual(pm.organelle_contigs(self.work, "GX"), {"cand1"})
+
+        def flagged(rows):
+            return {r["contig"]: (r["marker_order"], r["marker_hits"], r["marker_whole"], r["marker_pass"], r["rule"])
+                    for r in rows if r["flagged"] == "t"}
+        rows = pm.merge(None, found, exempt_of=functools.partial(pm.organelle_contigs, self.work), genomes=["GX"])
+        self.assertEqual(flagged(rows), {"sym1": ("o__Mycoplasmatales", "3", "3", "1", "markers"),
+                                         "sym2": ("o__Mycoplasmatales", "2", "2", "1", "markers"),
+                                         "sym3": ("o__Mycoplasmatales", "2", "1", "2", "markers")})
+        self.assertTrue(all(list(r) == list(pm.TABLE_COLUMNS) for r in rows))
+        self.assertEqual({(r["hashes"], r["share"], r["gtdb_accession"]) for r in rows}, {("-", "-", "-")})
+        self.assertEqual(flagged(pm.merge(None, found))["cand1"][0], "o__Enterobacterales")  # not exempt: taken
+        # joined with the k-mer rule's rows: a contig both flag, one the k-mer rule lists unflagged, one a copy with
+        # introns keeps (the marker rule's columns said, not flagged)
+        kmer = [dict(dict.fromkeys(ps.CONTIG_COLUMNS, "-"), accession="GX", contig=c, length=n, hashes=40,
+                     prokaryote_hashes=p, top_hashes=p, share=p / 40, flagged=f, spliced="f")
+                for c, n, p, f in (("sym1", 9000, 30, "t"), ("host1", 21000, 1, "f"))]
+        rows = pm.merge(kmer, found, spliced_of=lambda _a: {"sym2"}, genomes=["GX", "GY"])
+        self.assertEqual(flagged(rows), {"sym1": ("o__Mycoplasmatales", "3", "3", "1", "gtdb_kmers,markers"),
+                                         "sym3": ("o__Mycoplasmatales", "2", "1", "2", "markers"),
+                                         "cand1": ("o__Enterobacterales", "3", "3", "1", "markers")})
+        by = {r["contig"]: r for r in rows}
+        self.assertEqual((by["sym2"]["flagged"], by["sym2"]["spliced"], by["sym2"]["marker_pass"], by["sym2"]["rule"]),
+                         ("f", "t", "1", "-"))
+        self.assertEqual((by["host1"]["rule"], by["host1"]["marker_order"], by["sym3"]["hashes"], by["sym3"]["share"]),
+                         ("-", "-", "-", "0.0"))
+        self.assertEqual([r["contig"] for r in rows], ["sym1", "host1", "cand1", "sym2", "sym3"])  # k-mer rows first
+        summary = ps.contig_summary(rows)
+        self.assertEqual((summary["contigs"], summary["contigs_with_hits"], summary["by_rule"], summary["spliced_kept"]),
+                         (3, 2, {"gtdb_kmers,markers": 1, "markers": 2}, 0))
+        marker = pm.summary(rows, found, state)
+        self.assertEqual((marker["contigs"], marker["also_kmers"], marker["by_pass"], marker["spliced_kept"],
+                          marker["genomes_searched"], marker["rules"]["version"]),
+                         (3, 1, {"1": 2, "2": 1}, 1, 1, pm.RULE_VERSION))
+        self.assertEqual(pm.screened(["GX", "GY"], True, found, state, rows),
+                         [dict(accession="GX", kmer_screen="t", marker_screen=str(pm.RULE_VERSION),
+                               marker_release="232.0", contigs_searched="6", bases_searched=str(bases),
+                               flagged_kmers="1", flagged_markers="3"),
+                          dict(accession="GY", kmer_screen="t", marker_screen="-", marker_release="-",
+                               contigs_searched="-", bases_searched="-", flagged_kmers="0", flagged_markers="-")])
+        # kept: neither the reference made nor the genome searched again
+        said.clear()
+        self.assertEqual(pm.screen_all(self.work, [("GX", self.path)], self.src, 1, said.append,
+                                       diamond=os.path.join(self.bin, "no_such_diamond")), (found, state))
+        self.assertIn("1 kept, 0 to search", "\n".join(said))
+        # another assembly in its place (another size): searched again
+        with open(self.path, "a") as fh:
+            fh.write(">sym4\n" + filler(1000, 30) + coding(MYCO, "TIGR00001") + coding(MYCO, "TIGR00002") + "\n")
+        again, _s = pm.screen_all(self.work, [("GX", self.path)], self.src, 1, quiet, diamond=self.diamond)
+        self.assertEqual((again["GX"][1], self.calls()), (7, {"makedb": 1, "blastx": 2}))
+        # DIAMOND failing: said, the genome left out, searched by the next run
+        os.remove(pm.cache_path(self.work, "GX"))
+        broken = fixtures.tool(self.bin, "broken", "#!/bin/sh\necho no >&2\nexit 3\n")
+        said.clear()
+        got, _s = pm.screen_all(self.work, [("GX", self.path)], self.src, 1, said.append, diamond=broken)
+        self.assertEqual(got, {})
+        self.assertTrue(any("1 genomes not searched" in s for s in said), said)
+
+    def test_batches(self):
+        todo = [("A", "a.fna.gz"), ("B", "b.fna"), ("C", "c.fna"), ("D", "d.fna.gz")]
+        # by query bases (a gzipped file's size times GZ_RATIO), the largest first, one over the limit alone
+        with mock.patch.object(pm, "GZ_RATIO", 2):
+            self.assertEqual(pm.batches(todo, [30, 50, 15, 5], most=60),
+                             [[("A", "a.fna.gz")], [("B", "b.fna")], [("C", "c.fna"), ("D", "d.fna.gz")]])
+        self.assertEqual(pm.block_size(4e9), 0.25)
+        self.assertEqual(pm.block_size(24e9), 2.0)
+        self.assertEqual(pm.block_size(200e9), 4.0)
+
+    def test_shared_with_helpers(self):
+        # the batches shared with the helper nodes (qc.write_pass, a batch at a time on each: at_once 1); this node's
+        # own share in a pool of one; a helper's part (qc.help_pass, the task by its name) kept for this node. The pools
+        # of threads: a worker forkserver starts (Python 3.14's default) would not see the patched MAX_CONTIG
+        import pickle  # noqa: PLC0415
+        mine, _s = pm.screen_all(self.work, [("GX", self.path)], self.src, 1, quiet, diamond=self.diamond)
+        os.remove(pm.cache_path(self.work, "GX"))
+        folder = os.path.join(self.work, "qc", "prokaryote_markers_pass")
+        shared, taken_back = [], []
+
+        def share(run, args, items, at_once=None):
+            path = qc.write_pass(folder, run, args, items, at_once)
+            with open(path, "rb") as fh:
+                shared.append(pickle.load(fh))
+            return lambda: (qc.end_pass(folder), taken_back.append(1))
+        with mock.patch.object(qc, "PASS_POLL", 0.1), mock.patch.object(pm.util, "process_pool", thread_pool):
+            found, _s = pm.screen_all(self.work, [("GX", self.path)], self.src, 1, quiet, diamond=self.diamond,
+                                      share=share)
+        self.assertEqual((found, taken_back), (mine, [1]))
+        got = shared[0]
+        self.assertEqual((got["run"], got["args"], got["at_once"], len(got["items"])),
+                         ("eukore.prokaryote_markers:search_batch", (), 1, 1))
+        work, database, diamond, threads, _name, part = got["items"][0]
+        self.assertEqual((work, diamond, threads, [(a, p) for a, p, _k in part]),
+                         (os.path.abspath(self.work), self.diamond, None, [("GX", os.path.abspath(self.path))]))
+        os.remove(pm.cache_path(self.work, "GX"))
+        path = qc.write_pass(folder, got["run"], got["args"], got["items"], got["at_once"])
+        with mock.patch.object(qc.util, "process_pool", thread_pool):
+            self.assertEqual(qc.help_pass(path, 4, quiet), (1, True))
+        said = []
+        self.assertEqual(pm.screen_all(self.work, [("GX", self.path)], self.src, 1, said.append,
+                                       diamond=self.diamond)[0], mine)
+        self.assertIn("1 kept, 0 to search", "\n".join(said))
 
 
 class TestGenePositions(unittest.TestCase):

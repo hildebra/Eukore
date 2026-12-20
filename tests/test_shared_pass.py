@@ -142,6 +142,18 @@ class HelpPassTest(unittest.TestCase):
             qc.end_pass(os.path.dirname(path))
             with mock.patch.object(qc.util, "process_pool", thread_pool):
                 self.assertEqual(qc.help_pass(path, 2, said.append), (0, False))
+            # a pass of tasks of many threads each (since 2026-12-20, the marker screen's DIAMOND runs): at_once of
+            # them at a time on a helper, however many its threads
+            widths = []
+
+            def pool(n):
+                widths.append(n)
+                return thread_pool(n)
+            path = qc.write_pass(os.path.join(tmp, "qc", "markers_pass"), "test_shared_pass:task", (items,),
+                                 ["e", "f"], at_once=1)
+            with mock.patch.object(qc.util, "process_pool", pool):
+                self.assertEqual(qc.help_pass(path, 8, said.append), (2, True))
+            self.assertEqual(widths, [1])
 
     def test_a_pass_gives_way_to_searches(self):
         with tempfile.TemporaryDirectory() as tmp:

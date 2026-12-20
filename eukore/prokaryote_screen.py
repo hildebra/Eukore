@@ -370,9 +370,11 @@ def accession_key(text):
     return None
 
 
-def read_metadata(paths, wanted=None):
+def read_metadata(paths, wanted=None, representatives=False):
     """GTDB's metadata files -> {accession key: (accession, taxonomy, NCBI category)}; wanted: the keys kept (a set;
-    since 2026-12-09: the indexed genomes', not every genome's of two releases), None for all."""
+    since 2026-12-09: the indexed genomes', not every genome's of two releases), None for all; representatives (since
+    2026-12-20, the marker screen's reference): the species representatives' alone (gtdb_representative t; every
+    genome where a file has no such column)."""
     out = {}
     for path in paths:
         if not os.path.isfile(path):
@@ -382,8 +384,11 @@ def read_metadata(paths, wanted=None):
             col = {c: i for i, c in enumerate(head)}
             acc_i, tax_i = col.get("accession", 0), col.get("gtdb_taxonomy")
             cat_i = col.get("ncbi_genome_category")
+            rep_i = col.get("gtdb_representative") if representatives else None
             for line in fh:
                 f = line.rstrip("\n").split("\t")
+                if rep_i is not None and (f[rep_i] if rep_i < len(f) else "f") != "t":
+                    continue
                 key = accession_key(f[acc_i])
                 if key and (wanted is None or key in wanted):
                     out[key] = (f[acc_i], f[tax_i] if tax_i is not None and tax_i < len(f) else "-",
@@ -1145,13 +1150,18 @@ def flagged_contigs(rows):
 
 
 def contig_summary(rows):
-    """screen_all_contigs' rows -> the manifest's counts: the contigs flagged, their bases and genomes, by release, the
-    GTDB genera most often the source; the contigs the rules would flag that a copy with introns keeps."""
+    """screen_all_contigs' rows (or the package table's, prokaryote_markers.merge's: since 2026-12-20 a contig the
+    marker rule alone takes has `hashes` -) -> the manifest's counts: the contigs flagged, their bases and genomes, by
+    rule; of those the k-mer rule flags, by release and the GTDB genera most often the source; the contigs the k-mer
+    rule would flag that a copy with introns keeps."""
     flagged = [r for r in rows if r["flagged"] == "t"]
+    kmers = [r for r in flagged if "gtdb_kmers" in r.get("rule", "gtdb_kmers").split(",")]
     genera = collections.Counter(
-        next((x for x in r["gtdb_taxonomy"].split(";") if x.startswith("g__")), "-") for r in flagged)
-    return dict(contigs_with_hits=len(rows), contigs=len(flagged), bases=sum(int(r["length"]) for r in flagged),
-                genomes=len({r["accession"] for r in flagged}),
-                by_release=dict(collections.Counter(r["release"] for r in flagged)),
-                spliced_kept=sum(r["spliced"] == "t" and judge(int(r["hashes"]), int(r["top_hashes"])) for r in rows),
+        next((x for x in r["gtdb_taxonomy"].split(";") if x.startswith("g__")), "-") for r in kmers)
+    return dict(contigs_with_hits=sum(str(r["hashes"]).isdigit() for r in rows), contigs=len(flagged),
+                bases=sum(int(r["length"]) for r in flagged), genomes=len({r["accession"] for r in flagged}),
+                by_release=dict(collections.Counter(r["release"] for r in kmers)),
+                by_rule=dict(collections.Counter(r.get("rule", "gtdb_kmers") for r in flagged)),
+                spliced_kept=sum(r["spliced"] == "t" and str(r["hashes"]).isdigit()
+                                 and judge(int(r["hashes"]), int(r["top_hashes"])) for r in rows),
                 gtdb_genera=dict(genera.most_common(20)))

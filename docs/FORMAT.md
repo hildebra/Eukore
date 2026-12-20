@@ -65,6 +65,11 @@ Since format 9 (Eukore 0.2.9, 2026-12-09) five fixes from protal's first full be
   are screened too: a contig a GTDB genome holds is left out of protal's sketch
   ([`metadata/prokaryote_contigs.tsv`](#metadata)).
 
+Since format 10 (Eukore 0.2.11, 2026-12-20) the sketched genomes' contigs are screened by their marker proteins too: a
+contig whose genes of GTDB's marker proteins cluster in one GTDB order is a prokaryote's, left out of protal's sketch
+whole, though GTDB holds neither its species nor its genus (a symbiont of a new genus or family;
+[`metadata/prokaryote_contigs.tsv`](#metadata)'s `rule`, the genomes screened in `metadata/prokaryote_screened.tsv`).
+
 ### Confidence tiers (format 6)
 
 Every copy, record and organelle gene has one of four tiers, and its reasons in `flags` (comma-separated, those of the
@@ -110,11 +115,11 @@ drops `low` and weighs `medium` weighs `unverified` as it sees fit: it is a lack
 | [`organelle/amplicons.tsv`](#organelle) | in-silico PCR of 8 COI, rbcL, matK, psbA-trnH, 12S and 16S primer pairs | 5 |
 | [`organelle/molecules.fna.gz`](#organelle) | the assemblies' organelle molecules, whole | 4 |
 | [`intraspecific/`](#intraspecific-format-5) | the panel's further assemblies' copies, rRNA and organelle genes; the barcode gap | 5, more in 6 |
-| [`metadata/`](#metadata) | each genome's measures (size, contiguity, GC, masking, telomeres, ...), tetranucleotides, sketches, NCBI's summary, codon evidence, protal's genome sketch, the isolate-named species merged into a named species and the pairs to review, the species pairs whose copies are near-identical, the species left out and why, protal's groups of species, the sketched genomes' contigs a GTDB genome holds | codons: 5; protal's sketch: 7, since 2026-11-19; species_merges.tsv: 7, since 2026-11-20; species_pairs.tsv: 8; species_dropped.tsv, species_groups.tsv, prokaryote_contigs.tsv: 9 |
+| [`metadata/`](#metadata) | each genome's measures (size, contiguity, GC, masking, telomeres, ...), tetranucleotides, sketches, NCBI's summary, codon evidence, protal's genome sketch, the isolate-named species merged into a named species and the pairs to review, the species pairs whose copies are near-identical, the species left out and why, protal's groups of species, the sketched genomes' contigs a GTDB genome holds or whose marker genes are a prokaryote's, the sketched genomes screened | codons: 5; protal's sketch: 7, since 2026-11-19; species_merges.tsv: 7, since 2026-11-20; species_pairs.tsv: 8; species_dropped.tsv, species_groups.tsv, prokaryote_contigs.tsv: 9; prokaryote_contigs.tsv's marker columns, prokaryote_screened.tsv: 10 |
 | [`benchmarks/`](#benchmarks-optional) | the build's measures of the package | |
 
 ## manifest.json
-`format` (9; a reader of 9 also takes 8, 7, 6, 5 and 4), `version` (`YYYY.MM`), `eukore` (the version of Eukore that built it, e.g. `0.2.9`),
+`format` (10; a reader of 10 also takes 9, 8, 7, 6, 5 and 4), `version` (`YYYY.MM`), `eukore` (the version of Eukore that built it, e.g. `0.2.11`),
 `steps` (since 2026-11-19: the version, `MAJOR.MINOR`, of each of the build's steps that keeps results for later
 runs, `eukore/versions.py`; its kept results are of these MAJORs: [building.md](building.md#when-a-step-runs-again-the-steps-versions)), `built` (ISO time),
 `inputs` (BUSCO's dataset and its date, the taxdump's MD5,
@@ -162,7 +167,14 @@ without species pairs): the `groups`, the `species` in them, the groups `across_
 `cross_id`, `loci_min` and the `largest` groups; `prokaryote_contigs` ([metadata/prokaryote_contigs.tsv](#metadata);
 `null` where protal's sketch genomes' contigs were not screened): its `table`, the `gtdb_release`s, the
 `contigs_with_hits`, the `contigs` flagged, their `bases` and `genomes`, flagged `by_release`, the contigs a copy with
-introns kept (`spliced_kept`) and the GTDB genera most often the source (`gtdb_genera`);
+introns kept (`spliced_kept`) and the GTDB genera most often the source (`gtdb_genera`); since format 10 the contigs
+flagged `by_rule` (`gtdb_kmers`, `markers`, `gtdb_kmers,markers`), `contigs_with_hits`, `by_release`, `gtdb_genera`
+and `spliced_kept` the k-mer rule's alone, and `markers`, the marker screen's (`null` where it did not run): its `reference` (the GTDB `release`
+of the marker proteins, its `genomes`, one a genus, `proteins` and `orders`), the `genomes_searched`,
+`contigs_searched` and `bases_searched`, the `contigs` it flags (`also_kmers`: of them those the k-mer rule flags too),
+their `bases` and `genomes`, `by_pass`, the GTDB `orders` most often taken, the contigs a copy with introns kept
+(`spliced_kept`), its `table` (`metadata/prokaryote_screened.tsv`) and its `rules` (`version`, `length`, `whole`,
+`least`, `density`, `per`, `resident`, `min_contig`, `max_contig`, DIAMOND's `search`);
 `inputs.partial.species_clades` in a trial package limited to those clades, which a user
 should not take for Eukore), `counts` (species, species with rRNA alone, genomes, copies and their
 calls, rRNA records, organelle genes by organelle and gene, species with organelle genes, taxa, `busco_loci`, the
@@ -937,26 +949,60 @@ there; one without a row was not.
 | `median_identity`, `loci_shared`, `shared_rank` | a member's pair with the kept species (`species_pairs.tsv`'s), `-` for the kept one |
 | `kept_by` | on the kept row, why it is kept over the member next in the order: `a model species`, `a RefSeq genome`, `not a named hybrid`, `type material`, `the better tier`, `more loci`, `the older taxid`; `-` on a member's |
 
-- `prokaryote_contigs.tsv` (format 9, since 2026-12-09; `eukore/prokaryote_screen.py`'s `screen_all_contigs`, with
-  `--protal` and the prokaryote screen's index): every contig of protal's sketch genomes (each species' representative
-  and its further assemblies on disk) that shares a k-mer with a GTDB species representative of r226 or r232, a row
-  each. A contig is hashed and judged as a copy's window is ([prokaryote_screen.tsv](#prokaryote_screentsv-format-8)):
-  flagged where one GTDB genome holds 10% or more of its hashes and 2 or more (half of 4 or fewer), low-complexity
-  k-mers no evidence. A flagged contig is left out of protal's sketch whole (`gene_positions.tsv`'s locus
-  `prokaryote_contig`, its span 1 to its length): protal's own prokaryotes lack r232's genomes, so a bacterium's contig
-  in a eukaryote's assembly reached protal under the eukaryote's name. A contig holding a BUSCO or marker copy with
-  introns is the eukaryote's own (a GTDB MAG holding it is binned with the eukaryote), never flagged. The copies stay
-  as they are: a flagged contig's copies are judged by their windows (`prokaryote_screen.tsv`).
+- `prokaryote_contigs.tsv` (format 9, since 2026-12-09; the marker rule's rows and columns since format 10,
+  2026-12-20; `eukore/prokaryote_screen.py`'s `screen_all_contigs` and `eukore/prokaryote_markers.py`, with
+  `--protal`): every contig of protal's sketch genomes (each species' representative and its further assemblies on
+  disk) that shares a k-mer with a GTDB species representative of r226 or r232, and every contig the marker rule takes,
+  a row each. A contig either rule flags is left out of protal's sketch whole (`gene_positions.tsv`'s locus
+  `prokaryote_contig`, its span 1 to its length): protal's own prokaryotes lack r232's genomes and every lineage GTDB
+  has not sampled, so a bacterium's contig in a eukaryote's assembly reached protal under the eukaryote's name.
+  - The k-mer rule (`rule` `gtdb_kmers`; the prokaryote screen's index): a contig is hashed and judged as a copy's
+    window is ([prokaryote_screen.tsv](#prokaryote_screentsv-format-8)): flagged where one GTDB genome holds 10% or
+    more of its hashes and 2 or more (half of 4 or fewer), low-complexity k-mers no evidence. It finds a bacterium of
+    a GTDB species or genus: 10% of k-mers of 31 is about 93% ANI over the whole contig.
+  - The marker rule (`rule` `markers`, since format 10; its version is `prokaryote_screened.tsv`'s `marker_screen`):
+    each contig of 1 kb to under 10 Mb, the molecules whose FASTA titles name an organelle left out, is searched by
+    DIAMOND blastx (`-F 15 --range-culling --max-target-seqs 1 --evalue 1e-10`, default sensitivity) against GTDB
+    r232's bac120 and ar53 marker proteins of one species representative a genus. Only hits of 60 amino acids or more
+    count; a hit is whole where it covers 80% of its protein or more. Pass 1: a contig is a prokaryote's where one GTDB
+    order holds 2 or more of its whole hits, at least half of them, and 1 or more a 100 kb of contig. Pass 2: also a
+    contig whose whole hits all fall in an order pass 1 found on 2 or more of the genome's contigs, where its whole
+    hits are at least half of its hits (a symbiont's short contigs, a marker or two each). The contigs the organelle
+    pass found an organelle's genes on are left out of the rule. It finds a symbiont of a new genus or family, whose
+    DNA shares no k-mer with GTDB (the sea pansy *Renilla reniformis*' Mycoplasmatales symbiont, its markers 40-78%
+    identical to GTDB's nearest genus): the host's own genes of bacterial origin (Hsp70, EF-Tu, ribosomal proteins)
+    match GTDB's markers too, often whole, but scatter over many orders ([methods.md](methods.md)). A contig of 10 Mb
+    or more is not searched: a prokaryote's ~120 markers cannot reach the rule's density there.
+  - A contig holding a BUSCO or marker copy with introns is the eukaryote's own (a GTDB MAG holding it is binned with
+    the eukaryote), flagged by neither rule. The copies stay as they are: a flagged contig's copies are judged by their
+    windows (`prokaryote_screen.tsv`).
 
 | column | |
 |---|---|
 | `accession`, `contig` | the genome and its contig (the FASTA's name, first word) |
 | `length` | the contig's bases |
-| `hashes`, `prokaryote_hashes`, `top_hashes` | its hashes (sourmash's, k 31, scaled 1,000), those the GTDB index holds, those the GTDB genome holding most of them holds |
-| `share`, `ani_estimate` | `top_hashes` / `hashes`, and the ANI that share means over the whole contig (share^(1/31)) |
-| `gtdb_accession`, `gtdb_taxonomy`, `gtdb_category`, `release` | that GTDB genome, its GTDB taxonomy, its NCBI category (`derived from metagenome`: a MAG), the GTDB release whose sketch it is (`232.0`, `226.0`: a genome of both is r232's) |
-| `flagged` | `t`: the contig is that genome's DNA, left out of protal's sketch; `f`: a few shared hashes |
+| `hashes`, `prokaryote_hashes`, `top_hashes` | its hashes (sourmash's, k 31, scaled 1,000), those the GTDB index holds, those the GTDB genome holding most of them holds; since format 10 on a row of the marker rule's alone (no hash in GTDB) `hashes` `-`, the others `0` (`-` where the k-mer rule did not run) |
+| `share`, `ani_estimate` | `top_hashes` / `hashes`, and the ANI that share means over the whole contig (share^(1/31)); on a row of the marker rule's alone `0.0` (`-` where the k-mer rule did not run) |
+| `gtdb_accession`, `gtdb_taxonomy`, `gtdb_category`, `release` | that GTDB genome, its GTDB taxonomy, its NCBI category (`derived from metagenome`: a MAG), the GTDB release whose sketch it is (`232.0`, `226.0`: a genome of both is r232's); `-` on a row of the marker rule's alone |
+| `flagged` | `t`: a prokaryote's contig (by `rule`), left out of protal's sketch; `f`: a few shared hashes, or a copy with introns on it |
 | `spliced` | `t`: the contig holds a copy with introns, never flagged |
+| `rule` | since format 10: the rules that flag the contig, comma-separated: `gtdb_kmers`, `markers` or `gtdb_kmers,markers`; `-` where it is not flagged |
+| `marker_order` | since format 10: the GTDB order the marker rule takes the contig for (`o__Mycoplasmatales`); `-` where the rule does not take it |
+| `marker_hits`, `marker_whole` | since format 10: the contig's hits of 60 amino acids or more, and the whole hits of `marker_order` among them; `-` as `marker_order` |
+| `marker_pass` | since format 10: `1` or `2`, the rule's pass that takes it; `-` as `marker_order`. Filled too where a copy with introns keeps the contig (`spliced` `t`, `flagged` `f`) |
+
+- `prokaryote_screened.tsv` (format 10, since 2026-12-20; `eukore/prokaryote_markers.py`): each of protal's sketch
+  genomes, a row: which screens searched it, so that a reader tells a genome without a flagged contig from one not
+  screened (protal skips its own screen of a genome the marker screen searched).
+
+| column | |
+|---|---|
+| `accession` | the genome |
+| `kmer_screen` | `t`: the k-mer rule ran over the sketch genomes (a genome it could not read is said in the build's log); `f`: it did not |
+| `marker_screen` | the marker rule's version (`1`) where the marker screen searched the genome; `-` where it did not (no DIAMOND, no GTDB marker files, `--no_marker_screen`, or its search failed) |
+| `marker_release` | the GTDB release of the marker proteins (`232.0`); `-` as `marker_screen` |
+| `contigs_searched`, `bases_searched` | the genome's contigs of 1 kb to under 10 Mb searched, and their bases; `-` as `marker_screen` |
+| `flagged_kmers`, `flagged_markers` | the contigs each rule flags (a contig both flag counts in both); `-` where that screen did not run |
 
 ## intraspecific/ (format 5)
 The barcode gap: for a panel of well-sampled species (`data/intraspecific_panel.tsv`, 40 species), further assemblies
@@ -1194,6 +1240,16 @@ them). `genomes.tsv`'s
   new files are new. Why: protal's benchmark evalv0.1 (r226 v47) found no Giardia in the package, false calls of
   "Saccharomyces sp. M14" (S. cerevisiae's twin, 99.6%) in all 18 D6331 libraries, cattle reads split over seven
   names, and ~10 eukaryotes a sample called on samples of r232 bacteria absent from r226.
+- 10 (2026-12-20, Eukore 0.2.11): the marker screen of protal's sketch genomes' contigs: `metadata/prokaryote_contigs.tsv`
+  lists the contigs whose genes of GTDB r232's marker proteins cluster in one GTDB order too (DIAMOND blastx, one
+  representative a genus), flagged and left out of protal's sketch, and gains `rule`, `marker_order`, `marker_hits`,
+  `marker_whole` and `marker_pass`; a row of the marker rule's alone has `hashes` `-`; `metadata/prokaryote_screened.tsv`
+  says which screens searched each sketch genome; the manifest's `inputs.prokaryote_contigs` gains `by_rule` and
+  `markers`. A reader of format 9 needs no change: the new columns are the last of `prokaryote_contigs.tsv`, the new
+  file is new, and `accession`, `contig` and `flagged` mean what they did. Why: protal (2026-12-20) found the sea
+  pansy *Renilla reniformis*' (GCA_900177555.1) Mycoplasmatales symbiont, its marker genes 40-78% identical to GTDB's
+  nearest genus, kept in the sketch by the k-mer rule, and its simulations of the host alone gave false bacterial
+  lines (near:Bacteria 0.52, Bacilli 0.19).
 - 2026-11-10, no new format (optional): `reference_screen.tsv` and the manifest's `inputs.references.MIDORI2.screen`
   (and `files`), where the build was given MIDORI2 files; `species.tsv`'s `midori2` no longer names a species by a
   record the screen drops. MIDORI2's later header layout (GB273's: a tab, every NCBI rank as `rank_Name_taxid`) is

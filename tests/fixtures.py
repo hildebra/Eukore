@@ -1,6 +1,7 @@
 """A small world for Eukore's tests (since 2026-11-05: NCBI's genomes, no EukDetect): NCBI's taxonomy of a few fungi,
 an unknown phylum, a nematode and human; NCBI's assembly tables; a stand-in BUSCO dataset (odb.py's layout) of three
-loci; a genome holding two genes; stand-in miniprot, hmmsearch and vsearch scripts (Python, as the tools write)."""
+loci; a genome holding two genes; stand-in miniprot, hmmsearch, vsearch and DIAMOND scripts (Python, as the tools
+write)."""
 
 import contextlib
 import gzip
@@ -430,6 +431,63 @@ with open(out, "w") as fh:
 
 def hmmalign(folder):
     return tool(folder, "hmmalign", HMMALIGN)
+
+
+DIAMOND = '''#!/usr/bin/env python3
+"""diamond's stand-in (the marker screen's): makedb copies its protein FASTA to the database (-d's .dmnd); blastx reports
+each protein of the database a query contig encodes on its + strand (cds_of's codons) whole, else its first half alone
+(a partial hit), as --outfmt 6 qseqid sseqid pident length slen. Each call's command is logged in diamond.calls beside
+it."""
+import os
+import shutil
+import sys
+CODE = %r
+AA = {c: a for a, c in CODE.items()}
+args = sys.argv[1:]
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "diamond.calls"), "a") as fh:
+    fh.write(args[0] + "\\n")
+
+
+def fasta(path):
+    out, name = {}, None
+    for line in open(path):
+        if line.startswith(">"):
+            name = line[1:].split()[0]
+            out[name] = []
+        else:
+            out[name].append(line.strip())
+    return {n: "".join(p) for n, p in out.items()}
+
+
+if args[0] == "makedb":
+    shutil.copy(args[args.index("--in") + 1], args[args.index("-d") + 1] + ".dmnd")
+    sys.exit(0)
+db, query, out = (args[args.index(o) + 1] for o in ("-d", "-q", "-o"))
+proteins = fasta(db)
+with open(out, "w") as fh:
+    for name, seq in fasta(query).items():
+        frames = ["".join(AA.get(seq[i:i + 3], "X") for i in range(f, len(seq) - 2, 3)) for f in range(3)]
+        for pname, p in proteins.items():
+            for part in (p, p[:len(p) // 2]):
+                if any(part in fr for fr in frames):
+                    fh.write(f"{name}\\t{pname}\\t100.0\\t{len(part)}\\t{len(p)}\\n")
+                    break
+'''
+
+
+def diamond(folder):
+    """DIAMOND's stand-in in folder -> its path (its calls: diamond_calls)."""
+    return tool(folder, "diamond", DIAMOND % (CODE,))
+
+
+def diamond_calls(folder):
+    """The stand-in's calls so far, by command: {'makedb': n, 'blastx': n}."""
+    try:
+        with open(os.path.join(folder, "diamond.calls")) as fh:
+            words = fh.read().split()
+    except FileNotFoundError:
+        words = []
+    return {c: words.count(c) for c in ("makedb", "blastx")}
 
 
 def hmm_text(name, emissions):

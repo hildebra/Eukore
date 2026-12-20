@@ -25,3 +25,4 @@ dependencies:
   - numpy                # eukore/metadata.py: the genomes' base and tetranucleotide counts
   - scipy                # eukore/markers.py: the marker members' contamination check (sparse 5-mer counts)
   - sourmash>=4.8        # optional: each genome's sketch before the prune (metadata/sketches.zip)
+  - diamond>=2.1         # the marker screen of protal's sketch genomes' contigs (eukore/prokaryote_markers.py)

@@ -36,7 +36,7 @@ Eukore is two things:
 
 It is made for tools that detect and profile eukaryotes in metagenomes (protal reads it as its only source of
 eukaryote marker genes, rRNA and names), and for anyone needing clean eukaryote marker genes: phylogenetics, primer
-design, barcoding, contamination screens. Eukore's version is 0.2.10 (package format 9); it was named EUKDB until
+design, barcoding, contamination screens. Eukore's version is 0.2.11 (package format 10); it was named EUKDB until
 2026-11-06.
 
 <p align="center">
@@ -129,7 +129,7 @@ published 18S, MIDORI2's genes) holds 328,262: 33,460 with a genome, 50,667 by r
 organelle genes alone, most of those a mitochondrial barcode gene.
 
 A package is plain TSV and gzipped FASTA with a `manifest.json` of checksums; its format is
-[docs/FORMAT.md](docs/FORMAT.md) (format 9). Every `.gz` file is BGZF (blocked gzip, since 2026-11-09): any gzip
+[docs/FORMAT.md](docs/FORMAT.md) (format 10). Every `.gz` file is BGZF (blocked gzip, since 2026-11-09): any gzip
 reader reads it, `bgzip -d -@` decompresses it on many threads.
 
 ```
@@ -196,7 +196,8 @@ What you may want, where it is in a package, and where it is described. The file
 | species left out (crosses, fusants, hybrid cultivars; isolates that are another species' twins) and why | `metadata/species_dropped.tsv` | `reason`, `twin_name`, `median_identity` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
 | species whose copies are near-identical, and which to keep | `metadata/species_pairs.tsv` | `median_identity`, `reason`, `keep_name` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
 | groups of species a profiler (protal) may call as one, one kept name each; the package keeps each species | `metadata/species_groups.tsv` | `group`, `kept_name`, `role` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
-| contigs of a genome that are a bacterium's (left out of protal's sketch) | `metadata/prokaryote_contigs.tsv` | `accession`, `contig`, `release` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
+| contigs of a genome that are a bacterium's or an archaeon's (left out of protal's sketch): GTDB holds their DNA, or their marker genes cluster in one GTDB order | `metadata/prokaryote_contigs.tsv` | `accession`, `contig`, `flagged`, `rule`, `marker_order`, `release` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
+| which screens searched each genome of protal's sketch | `metadata/prokaryote_screened.tsv` | `accession`, `kmer_screen`, `marker_screen` | [FORMAT: metadata/](docs/FORMAT.md#metadata) |
 
 ## Get Eukore
 
@@ -464,6 +465,18 @@ package's typical use; `--read_low` keeps them), so its next numbers will differ
   two phases run at once. The package's metadata is written beside its benchmarks, the MD5s taken meanwhile, and
   the benchmarks' BUSCO part, the other markers' six searches (now one check) and the tables of the package alone
   run at once.
+- **0.2.11, package format 10** (2026-12-20, not run on a full build yet): the marker screen of protal's sketch
+  genomes' contigs. Each contig of 1 kb to under 10 Mb is searched by DIAMOND blastx against GTDB r232's marker
+  proteins (bac120 and ar53, one representative a genus); a contig whose marker genes cluster densely in one GTDB
+  order is a prokaryote's and left out of protal's sketch, beside those a GTDB genome holds
+  (`metadata/prokaryote_contigs.tsv`'s `rule`; which genomes were searched: `metadata/prokaryote_screened.tsv`). It
+  finds symbionts of genera and families GTDB has not sampled, which share no k-mer with it: the sea pansy's
+  Mycoplasmatales symbiont (20-21 of the 28 contigs protal found, 0.32 Mb; its marker genes 40-78% identical to
+  GTDB's nearest genus), a Brevundimonas in an Acanthamoeba assembly (15-16 contigs, 1.3-1.4 Mb). It flagged nothing of the host in 26 animals,
+  plants, protists, fungi and algae (diatoms, kinetoplastids, Blastocystis, ciliates, amoebae, brown algae), whose
+  genes of bacterial origin match GTDB's markers too but scatter over many orders. The first build's search is
+  ~5,600-11,100 core-hours (each genome's hits kept, a rebuild searching only new genomes); `--no_marker_screen`
+  skips it. DIAMOND joins the build's environment.
 - **Changes by format**: [docs/FORMAT.md](docs/FORMAT.md#changes). Format 6 (2026-11-09) brought the four confidence
   tiers, checked coding sequences, a Duplicated locus' copy chosen by lineage, the owner of a shared sequence, the
   18S checked to be a nucleus'.

@@ -152,6 +152,15 @@ STEPS = {
     # its key with this MAJOR beside the index'). MAJOR raised where the contigs' rules or columns change.
     # 1.0 (2026-12-09): new (protal's sketch genomes' contigs a GTDB genome holds, left out of the sketch).
     "prokaryote_contigs": "1.0",
+    # The marker screen's reference (prokaryote_markers.reference: SOURCES/prokaryote_screen/markers.json's `version`,
+    # with GTDB's marker files and the representatives' rank). MAJOR raised where its make-up changes.
+    # 1.0 (2026-12-20): new (GTDB's bac120 and ar53 marker proteins, one representative genome a genus).
+    "prokaryote_markers_reference": "1.0",
+    # A genome's kept DIAMOND hits of the marker screen (prokaryote_markers.search_batch: WORK/prokaryote_markers/
+    # <accession>.tsv, its key with this MAJOR beside the reference's). MAJOR raised where the query or the search
+    # changes; the rule is applied when the hits are read (its own prokaryote_markers.RULE_VERSION).
+    # 1.0 (2026-12-20): new (protal's sketch genomes' contigs whose marker genes cluster in one GTDB order).
+    "prokaryote_markers": "1.0",
 }
 
 

@@ -23,6 +23,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from eukore import genomes, ncbi as ncbi_mod, package, protal_sketch as ps, release, store, util  # noqa: E402
+from eukore import prokaryote_markers  # noqa: E402
 import fixtures as fx  # noqa: E402
 
 # protal's stand-in: --version; sketch: its arguments noted (one JSON line a call), a file of the table's species and
@@ -367,13 +368,14 @@ class ProtalSketchTest(unittest.TestCase):
             self.assertIn("no such program", out.getvalue())
             self.assertEqual(stages, [])  # since 2026-12-09 the program looked for before the step is timed
             opts.protal, opts.memory = w.protal, 8 * ps.GB  # the build's memory: protal's --memory_gb
+            opts.no_marker_screen = True
             with contextlib.redirect_stdout(io.StringIO()) as out, \
                     mock.patch.object(ps, "resident", return_value=ps.GB):
                 writer, about, contig_rows = eukore_build.protal_step(opts, collected, stages)
             self.assertEqual((about["kmers"], about["species"], [s for s, _t in stages], contig_rows),
                              (7, 2, ["protal genome sketch"], None))
             self.assertNotIn("prokaryote_contigs", about)  # no screen: the manifest says nothing of contigs
-            self.assertIn("protal's sketch made with every contig", out.getvalue())
+            self.assertIn("protal's sketch made without its contigs left out", out.getvalue())
             self.assertEqual(w.ran()[-1][-14:], ["--kmers", "7", "--kmers_mb", "100", "--kmers_exponent", "1.0",
                                                 "--kmers_min", "7", "--kmers_max", "0", "-t", "3", "--memory_gb", "7"])
             part = os.path.join(tmp, "part")
@@ -388,8 +390,12 @@ class ProtalSketchTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), \
                     mock.patch.object(ps, "resident", return_value=ps.GB), \
                     mock.patch.object(prokaryote_screen, "screen_all_contigs", return_value=screened) as screen:
-                _writer, about, contig_rows = eukore_build.protal_step(opts, collected, stages, {"genomes": 1})
-            self.assertEqual(contig_rows, screened)
+                _writer, about, contig_screen = eukore_build.protal_step(opts, collected, stages, {"genomes": 1})
+            # the package table's rows (since 2026-12-20 both rules' columns; --no_marker_screen: the k-mer rule's)
+            self.assertEqual([(r["contig"], r["flagged"], r["rule"], r["marker_pass"]) for r in contig_screen.rows],
+                             [("bact1", "t", "gtdb_kmers", "-"), ("c1", "f", "-", "-")])
+            self.assertEqual(list(contig_screen.rows[0]), list(prokaryote_markers.TABLE_COLUMNS))
+            self.assertIsNone(contig_screen.markers)
             self.assertIn(YEAST, [a for a, _p in screen.call_args[0][1]])
             self.assertNotIn(POOR, [a for a, _p in screen.call_args[0][1]])  # collect's dropped: not sketched
             self.assertIsNone(screen.call_args.kwargs["share"])  # no --qc_helpers: screened by this node alone
@@ -397,6 +403,41 @@ class ProtalSketchTest(unittest.TestCase):
                              (["prokaryote contig screen", "protal genome sketch"], 1))
             with open(os.path.join(w.work, ps.FOLDER, ps.POSITIONS)) as fh:
                 self.assertIn(f"bact1\t1\t5000\t{YEAST}\t{ps.CONTIG_LOCUS}\n", fh.read())
+            # with the marker screen too (since 2026-12-20, format 10): a contig whose marker genes cluster in one
+            # order, which the k-mer rule lists not, left out as well; both rules' rows, the genomes screened
+            opts.no_marker_screen, stages[:] = False, []
+            hits = [("ctg7", 40_000, 120, 120, "o__Mycoplasmatales", "TIGR00001", 61.0)] * 2
+            state = dict(release="232.0", genomes=5, proteins=17, orders=5, key="k")
+            with contextlib.redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.object(ps, "resident", return_value=ps.GB), \
+                    mock.patch.object(prokaryote_screen, "screen_all_contigs", return_value=screened), \
+                    mock.patch.object(prokaryote_markers, "screen_all",
+                                      return_value=({YEAST: (hits, 3, 60_000)}, state)) as markers:
+                _writer, about, contig_screen = eukore_build.protal_step(opts, collected, stages, {"genomes": 1})
+            self.assertEqual([(r["contig"], r["flagged"], r["rule"], r["marker_order"], r["marker_pass"])
+                              for r in contig_screen.rows],
+                             [("bact1", "t", "gtdb_kmers", "-", "-"), ("c1", "f", "-", "-", "-"),
+                              ("ctg7", "t", "markers", "o__Mycoplasmatales", "1")])
+            self.assertEqual([(r["accession"], r["marker_screen"], r["flagged_kmers"], r["flagged_markers"])
+                              for r in contig_screen.screened if r["accession"] == YEAST],
+                             [(YEAST, str(prokaryote_markers.RULE_VERSION), "1", "1")])
+            self.assertEqual((contig_screen.markers["contigs"], contig_screen.markers["reference"]["release"]),
+                             (1, "232.0"))
+            self.assertIsNone(markers.call_args.kwargs["share"])
+            self.assertEqual(([s for s, _t in stages], about["prokaryote_contigs"]),
+                             (["prokaryote contig screen", "prokaryote marker screen", "protal genome sketch"], 2))
+            self.assertIn("prokaryote contigs: 2 contigs flagged (1 by gtdb_kmers, 1 by markers)", out.getvalue())
+            with open(os.path.join(w.work, ps.FOLDER, ps.POSITIONS)) as fh:
+                self.assertIn(f"ctg7\t1\t40000\t{YEAST}\t{ps.CONTIG_LOCUS}\n", fh.read())
+            # no DIAMOND or GTDB marker files: said, the k-mer rule alone
+            stages[:] = []
+            with contextlib.redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.object(ps, "resident", return_value=ps.GB), \
+                    mock.patch.object(prokaryote_screen, "screen_all_contigs", return_value=screened), \
+                    mock.patch.object(prokaryote_markers, "screen_all", return_value=(None, "no DIAMOND")):
+                _writer, about, contig_screen = eukore_build.protal_step(opts, collected, stages, {"genomes": 1})
+            self.assertEqual(([r["contig"] for r in contig_screen.rows], contig_screen.markers), (["bact1", "c1"], None))
+            self.assertIn("no marker screen (no DIAMOND): the contigs judged by the k-mer rule alone", out.getvalue())
 
     def test_the_sketch_job(self):
         # since 2026-12-09 (--protal_job): the sketch made by a job of its own (--stage sketch of the final job's

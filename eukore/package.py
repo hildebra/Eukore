@@ -23,13 +23,14 @@ from . import store
 from . import util, versions
 from . import __version__
 
-FORMAT = 9
+FORMAT = 10
 # the formats a reader of this one takes (5 adds files and columns, and regroups supergroup; 6, since 2026-11-09, adds
 # columns and the confidence tier `unverified`, which format 5 counted as medium; 7, since 2026-11-14, adds columns,
 # records labelled above species, EUKARYOME's SSU set, the audit, organelle-only species and the EUKARYOME taxonomy;
 # 9, since 2026-12-09, adds genomes.tsv's expected_clade and metadata/species_dropped.tsv, species_groups.tsv and
-# prokaryote_contigs.tsv, and leaves out crossed species and isolate twins)
-READABLE = (4, 5, 6, 7, 8, 9)
+# prokaryote_contigs.tsv, and leaves out crossed species and isolate twins; 10, since 2026-12-20, adds the marker
+# screen: prokaryote_contigs.tsv's rule and marker_* columns, last, and metadata/prokaryote_screened.tsv)
+READABLE = (4, 5, 6, 7, 8, 9, 10)
 TIERS = ("high", "unverified", "medium", "low")  # confidence, best first (format 6; until then high, medium, low)
 LOCUS_SETS = ("busco", "markers")  # the loci's folders: BUSCO's, Eukore's own markers (markers.py; since 2026-11-07)
 MANIFEST = "manifest.json"

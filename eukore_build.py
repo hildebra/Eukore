@@ -73,7 +73,7 @@ from eukore import qc as qc_mod  # noqa: E402
 from eukore import versions  # noqa: E402
 from eukore import protal_sketch  # noqa: E402
 from eukore import same_species  # noqa: E402
-from eukore import amend as amend_mod, prokaryote_screen, species_pairs  # noqa: E402
+from eukore import amend as amend_mod, prokaryote_markers, prokaryote_screen, species_pairs  # noqa: E402
 from eukore import dropped as dropped_mod, species_groups  # noqa: E402
 
 TAXDUMP_URL = "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump.tar.gz"
@@ -112,12 +112,13 @@ def taxdump_md5(src_dir):
     return got if re.fullmatch(r"[0-9a-f]{32}", got) else None
 
 
-def fetch_sources(src_dir, groups, ksgp_tax=None, refresh=False, midori2=True, gtdb=True):
+def fetch_sources(src_dir, groups, ksgp_tax=None, refresh=False, midori2=True, gtdb=True, gtdb_markers=True):
     """Every source into src_dir (kept when there and whole), downloaded and unpacked, nothing computed (since
     2026-11-11 the marker set's inputs alone, the process stage builds it: its hmmsearch of ~230,000 candidates ran on
     the download node). refresh (--refresh): those that choose the genomes and their gene models fetched again
     (NCBI's assembly tables, its FCS-GX and ANI reports, the annotation indexes; each old one kept where its download
-    fails), so that the plan takes NCBI's newer assemblies and annotations."""
+    fails), so that the plan takes NCBI's newer assemblies and annotations. gtdb_markers (since 2026-12-20): GTDB's
+    marker genes too (the marker screen's, prokaryote_markers.fetch; ~10 GB)."""
     os.makedirs(os.path.join(src_dir, "ncbi_assemblies"), exist_ok=True)
     for group in groups:
         for kind, base in (("genbank", sources.ASSEMBLIES_URL), ("refseq", sources.REFSEQ_URL)):
@@ -167,6 +168,10 @@ def fetch_sources(src_dir, groups, ksgp_tax=None, refresh=False, midori2=True, g
                         # since 2026-11-28: GTDB's species representatives' sketches, the copies' prokaryote screen
                         *([("GTDB's sketches and metadata (the prokaryote screen)",
                             lambda: prokaryote_screen.fetch(src_dir, sources.download, say))] if gtdb else []),
+                        # since 2026-12-20: GTDB's marker genes, the sketch genomes' contigs' marker screen
+                        *([("GTDB's marker genes (the marker screen)",
+                            lambda: prokaryote_markers.fetch(src_dir, sources.download, say))]
+                          if gtdb and gtdb_markers else []),
                         ("Ensembl's, VEuPathDB's and TOGA2's annotation indexes",
                          lambda: annotation.fetch_indexes(src_dir, sources.download, say, refresh)),
                         # since 2026-11-14: MIDORI2's newest release (Zenodo), unless the user gives its files
@@ -601,36 +606,66 @@ def protal_binary(opts):
 def sketch_inputs(opts, binary, genomes_, dropped, screen_state):
     """What protal's sketch is made of (sketch_made), as JSON holds it: the binary, the entries' options, the table's
     rows and the representatives without a genome file (protal_sketch.table_rows of package.collect's genomes, the
-    panel's set, and its dropped), whether the contigs are screened (screen_state: the prokaryote screen's index)."""
+    panel's set, and its dropped), whether the contigs are screened (screen_state: the prokaryote screen's index), and
+    whether by their marker proteins too (since 2026-12-20: the prokaryote screen on, not --no_marker_screen)."""
     genome_file = functools.partial(genomes.genome_file, os.path.abspath(opts.genomes))
     rows, missing = protal_sketch.table_rows(genomes_, genome_file, dropped)
     return dict(binary=binary, kmers=opts.protal_sketch_kmers, mb=opts.protal_sketch_mb,
                 exponent=opts.protal_sketch_exponent, rows=[list(r) for r in rows], missing=missing,
-                screen=bool(screen_state))
+                screen=bool(screen_state),
+                markers=not getattr(opts, "no_prokaryote_screen", False) and not getattr(opts, "no_marker_screen", False))
 
 
-def sketch_made(opts, inputs, stages, share=None):
+def sketch_made(opts, inputs, stages, share=None, marker_share=None):
     """protal's sketch of inputs (sketch_inputs') in WORK/protal_sketch/, the contigs of its genomes screened first
     where inputs say so (each genome's screen kept in WORK/prokaryote_contigs; share: shared_pass' or
-    pass_only's, the genomes shared with the helper nodes) -> (the sketch's path or None, the manifest's
-    inputs.protal_sketch or None, the contig screen's rows or None). The final job's step and the sketch job's
-    (--stage sketch): what one made the other finds kept. A failure is said, never raised."""
+    pass_only's, the genomes shared with the helper nodes), since 2026-12-20 by their marker proteins too (each
+    genome's hits kept in WORK/prokaryote_markers; marker_share: its batches shared so) -> (the sketch's path or None,
+    the manifest's inputs.protal_sketch or None, the contigs' screen: ContigScreen, or None where neither rule ran).
+    The final job's step and the sketch job's (--stage sketch): what one made the other finds kept. A failure is
+    said, never raised."""
     rows = [tuple(r) for r in inputs["rows"]]
-    contig_rows = contigs = None
+    accessions = [a for _k, a, _p in rows]
+    contig_rows = found = marker_state = None
     if inputs["screen"]:
         with timed(stages, "prokaryote contig screen", opts):
             try:
                 # shared with the helper nodes (--qc_helpers; since 2026-12-09), each genome under its claim
                 contig_rows = prokaryote_screen.screen_all_contigs(
                     opts.work, [(a, p) for _k, a, p in rows], opts.sources, opts.threads, say, share=share)
-                contigs = prokaryote_screen.flagged_contigs(contig_rows) if contig_rows is not None else None
             except Exception as e:  # noqa: BLE001  the sketch is made without it
-                say(f"WARNING: prokaryote contig screen failed ({type(e).__name__}: {e}): protal's sketch made with "
-                    "every contig")
-                contig_rows = contigs = None
+                say(f"WARNING: prokaryote contig screen failed ({type(e).__name__}: {e}): protal's sketch made "
+                    "without its contigs left out")
+                contig_rows = None
     else:
         say("prokaryote contigs: no prokaryote screen (--no_prokaryote_screen, no GTDB sketches or no sourmash): "
-            "protal's sketch made with every contig")
+            "protal's sketch made without its contigs left out")
+    if inputs.get("markers"):
+        with timed(stages, "prokaryote marker screen", opts):
+            try:
+                # its batches shared with the helper nodes (a batch at a time on each), each under its claim
+                found, marker_state = prokaryote_markers.screen_all(
+                    opts.work, [(a, p) for _k, a, p in rows], opts.sources, opts.threads, say, share=marker_share)
+                if found is None:
+                    say(f"WARNING: prokaryote markers: no marker screen ({marker_state}): the contigs judged by "
+                        "the k-mer rule alone")
+                    marker_state = None
+            except Exception as e:  # noqa: BLE001  the sketch is made without it
+                say(f"WARNING: prokaryote marker screen failed ({type(e).__name__}: {e}): the contigs judged by the "
+                    "k-mer rule alone")
+                found = marker_state = None
+    screened = None
+    if contig_rows is not None or found is not None:
+        merged = prokaryote_markers.merge(
+            contig_rows, found, spliced_of=lambda a: prokaryote_screen.spliced_contigs(opts.work, a),
+            exempt_of=lambda a: prokaryote_markers.organelle_contigs(opts.work, a), genomes=accessions)
+        screened = ContigScreen(merged, prokaryote_markers.screened(accessions, contig_rows is not None, found,
+                                                                    marker_state, merged),
+                                prokaryote_markers.summary(merged, found, marker_state) if found is not None else None)
+        by_rule = collections.Counter(r["rule"] for r in merged if r["flagged"] == "t")
+        say(f"prokaryote contigs: {sum(by_rule.values()):,} contigs flagged"
+            + (" (" + ", ".join(f"{n:,} by {by}" for by, n in by_rule.most_common()) + ")" if by_rule else ""))
+    contigs = prokaryote_screen.flagged_contigs(screened.rows) if screened else None
     with timed(stages, "protal genome sketch", opts):
         try:
             path, about = protal_sketch.build(
@@ -639,17 +674,24 @@ def sketch_made(opts, inputs, stages, share=None):
                 table=(rows, inputs["missing"]))
         except Exception as e:  # noqa: BLE001  the package is written without it
             say(f"WARNING: protal sketch failed ({type(e).__name__}: {e}): no protal sketch in the package")
-            return None, None, contig_rows
-    return path, about, contig_rows
+            return None, None, screened
+    return path, about, screened
+
+
+# The contigs' screen of protal's sketch genomes (sketch_made's): the package table's rows (prokaryote_markers.merge:
+# both rules' columns), the genomes screened (prokaryote_markers.screened), the marker screen's counts (its summary,
+# None where it did not run)
+ContigScreen = collections.namedtuple("ContigScreen", "rows screened markers")
 
 
 def protal_step(opts, collected, stages, screen_state=None, job=None):
     """protal's genome sketch of the package's species (eukore/protal_sketch.py; since 2026-11-19), with --protal,
     before the prune deletes the genomes -> (a package writer putting it in as metadata/protal_sketch.bin, or None;
-    the manifest's inputs.protal_sketch, or None where the package holds none; the contig screen's rows, or None).
-    Since 2026-12-09 (format 9) the sketch's genomes' contigs are screened against the prokaryote screen's index
-    (screen_state: GTDB r226's and r232's representatives; prokaryote_screen.screen_all_contigs) first, the flagged
-    contigs left out of the sketch whole and listed in metadata/prokaryote_contigs.tsv. job (since 2026-12-09:
+    the manifest's inputs.protal_sketch, or None where the package holds none; the contigs' screen, ContigScreen, or
+    None). Since 2026-12-09 (format 9) the sketch's genomes' contigs are screened against the prokaryote screen's index
+    (screen_state: GTDB r226's and r232's representatives; prokaryote_screen.screen_all_contigs) first, since
+    2026-12-20 (format 10) by their marker proteins too (prokaryote_markers.screen_all), the flagged contigs left out
+    of the sketch whole and listed in metadata/prokaryote_contigs.tsv. job (since 2026-12-09:
     SketchJob, --protal_job): the job of its own that made both meanwhile, waited for here, its results then found
     kept (made here where it failed). A failure is said, never the build's end."""
     binary = protal_binary(opts)
@@ -671,8 +713,9 @@ def protal_step(opts, collected, stages, screen_state=None, job=None):
         if job.inputs != inputs:  # the panel's genomes or the options otherwise than the job had them
             say("WARNING: protal sketch: the package's sketch genomes are not those the sketch job took: what differs "
                 "is made here")
-    path, about, contig_rows = sketch_made(opts, inputs, stages, share=shared_pass(opts, "prokaryote_contigs_pass"))
-    return (functools.partial(protal_sketch.into_package, path) if path else None), about, contig_rows
+    path, about, screened = sketch_made(opts, inputs, stages, share=shared_pass(opts, "prokaryote_contigs_pass"),
+                                        marker_share=shared_pass(opts, "prokaryote_markers_pass"))
+    return (functools.partial(protal_sketch.into_package, path) if path else None), about, screened
 
 
 SKETCH_JOB_FOLDER = "job"          # WORK/protal_sketch/job/: the final job's request to the sketch job, the job's id
@@ -818,9 +861,10 @@ def sketch_stage(opts):
             # the genomes shared with the final job's helper array where it has one (they take a pass' tasks when no
             # search waits), none started here
             share = pass_only(opts.work, "prokaryote_contigs_pass") if asked.get("helpers") else None
-            path, about, contig_rows = sketch_made(opts, asked["inputs"], stages, share=share)
+            marker_share = pass_only(opts.work, "prokaryote_markers_pass") if asked.get("helpers") else None
+            path, about, screened = sketch_made(opts, asked["inputs"], stages, share=share, marker_share=marker_share)
             end.update(state="made" if path else "none", about=about, sketch=path,
-                       contig_rows=None if contig_rows is None else len(contig_rows),
+                       contig_rows=None if screened is None else len(screened.rows),
                        steps={name: round(seconds) for name, seconds in stages})
     except util.RunHeld as e:
         end.update(why=str(e))
@@ -1345,14 +1389,15 @@ _POOL_LOCK = threading.Lock()
 
 def shared_pass(opts, kind):
     """A pass over the genomes shared with the helper nodes (qc.write_pass, WORK/qc/<kind>/; since 2026-11-19), or
-    None without --qc_helpers -> a function (run, args, items) -> a function that takes the tasks back."""
+    None without --qc_helpers -> a function (run, args, items, at_once=None: qc.write_pass') -> a function that takes
+    the tasks back."""
     pool = helper_pool(opts)
     if pool is None:
         return None
     folder = os.path.join(opts.work, "qc", kind)
 
-    def share(run, args, items):
-        qc_mod.write_pass(folder, run, args, items)
+    def share(run, args, items, at_once=None):
+        qc_mod.write_pass(folder, run, args, items, at_once)
         stop = pool(len(items), folder, what="tasks of a pass")
 
         def end():
@@ -1368,8 +1413,8 @@ def pass_only(work, kind):
     job's helper array takes a pass' tasks when no search waits): the pass written, no helpers started here."""
     folder = os.path.join(work, "qc", kind)
 
-    def share(run, args, items):
-        qc_mod.write_pass(folder, run, args, items)
+    def share(run, args, items, at_once=None):
+        qc_mod.write_pass(folder, run, args, items, at_once)
         return functools.partial(qc_mod.end_pass, folder)
     return share
 
@@ -2632,6 +2677,12 @@ def _main(argv, held):
                         "GTDB's species representatives' sourmash sketches, which the fetch stage downloads, ~4 GB; a "
                         "copy whose window a GTDB genome holds is low, flagged prokaryote; prokaryote_screen.tsv, "
                         "eukore/prokaryote_screen.py)")
+    p.add_argument("--no_marker_screen", action="store_true",
+                   help="no marker screen of protal's sketch genomes' contigs (default since 2026-12-20, with --protal "
+                        "and the prokaryote screen: each contig of 1 kb to 10 Mb searched by DIAMOND blastx against "
+                        "GTDB's marker proteins, one genome a genus, ~10 GB the fetch stage downloads; a contig whose "
+                        "marker genes cluster in one GTDB order is a prokaryote's, left out of the sketch: "
+                        "metadata/prokaryote_contigs.tsv, eukore/prokaryote_markers.py); also no such download")
     p.add_argument("--no_species_pairs", action="store_true",
                    help="no species pairs table (default since 2026-11-28: the species whose copies are 98%% alike "
                         "or more, across genera, with the genomes' ANI and what NCBI's, Open Tree's and EUKARYOME's "
@@ -2857,7 +2908,8 @@ def _main(argv, held):
         except util.RunHeld as e:
             sys.exit(f"--stage fetch: {e}")
         fetch_sources(src_dir, opts.groups, opts.ksgp_tax, opts.refresh,
-                      midori2=not (opts.midori2 or opts.no_midori2), gtdb=not opts.no_prokaryote_screen)
+                      midori2=not (opts.midori2 or opts.no_midori2), gtdb=not opts.no_prokaryote_screen,
+                      gtdb_markers=not opts.no_marker_screen)
     if not opts.midori2 and not opts.no_midori2:  # the fetched release's gene files (since 2026-11-14)
         opts.midori2 = labels.midori2_files(src_dir) or None
         if not opts.midori2 and "package" in opts.stages:
@@ -3482,17 +3534,21 @@ def _main(argv, held):
         # sketches)
         # protal's genome sketch of the species (since 2026-11-19, --protal): before the prune, the genomes there
         # (since 2026-12-09 with --protal_job made meanwhile by a job of its own, waited for here)
-        sketch_writer, inputs["protal_sketch"], contig_rows = protal_step(opts, collected, stages, screen_state,
-                                                                          sketch_job)
+        sketch_writer, inputs["protal_sketch"], contig_screen = protal_step(opts, collected, stages, screen_state,
+                                                                            sketch_job)
         if sketch_writer is not None:
             writers.append(sketch_writer)
-        # the sketch genomes' contigs a GTDB genome holds (since 2026-12-09, format 9): the flagged left out of it
+        # the sketch genomes' contigs a GTDB genome holds (since 2026-12-09, format 9) or whose marker genes cluster in
+        # one GTDB order (since 2026-12-20, format 10): the flagged left out of it; the genomes screened
         inputs["prokaryote_contigs"] = None
-        if contig_rows is not None:
-            extra_tables.append((prokaryote_screen.CONTIG_TABLE, prokaryote_screen.CONTIG_COLUMNS, contig_rows))
+        if contig_screen is not None:
+            extra_tables.append((prokaryote_screen.CONTIG_TABLE, prokaryote_markers.TABLE_COLUMNS, contig_screen.rows))
+            extra_tables.append((prokaryote_markers.SCREENED_TABLE, prokaryote_markers.SCREENED_COLUMNS,
+                                 contig_screen.screened))
             inputs["prokaryote_contigs"] = dict(table=prokaryote_screen.CONTIG_TABLE,
                                                 gtdb_release=(screen_state or {}).get("gtdb_release"),
-                                                **prokaryote_screen.contig_summary(contig_rows))
+                                                **prokaryote_screen.contig_summary(contig_screen.rows),
+                                                markers=contig_screen.markers)
         drop_superseded(opts, job_map)
 
         def prune():
