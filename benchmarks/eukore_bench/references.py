@@ -151,15 +151,18 @@ def unite_records(lines, index, ncbi):
 
 
 def write(out, name, records):
-    """records [(record, sequence, taxid)] -> out/<name>.fna.gz and out/<name>_taxids.tsv; how many."""
+    """records [(record, sequence, taxid)] -> out/<name>.fna.gz and out/<name>_taxids.tsv, in place once both are
+    whole; how many."""
     os.makedirs(out, exist_ok=True)
+    fasta, table = os.path.join(out, f"{name}.fna.gz"), os.path.join(out, f"{name}_taxids.tsv")
     n = 0
-    with util.bgzf_open(os.path.join(out, f"{name}.fna.gz")) as fa, \
-            open(os.path.join(out, f"{name}_taxids.tsv"), "w", newline="\n") as tab:
+    with util.bgzf_open(util.part_of(fasta)) as fa, open(util.part_of(table), "w", newline="\n") as tab:
         for record, seq, taxid in records:
             fa.write(f">{record}\n{seq}\n")
             tab.write(f"{record}\t{taxid}\n")
             n += 1
+    for path in (fasta, table):
+        os.replace(util.part_of(path), path)
     return n
 
 

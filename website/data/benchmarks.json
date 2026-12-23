@@ -1,6 +1,6 @@
 {
  "package": "Eukore_2026.11",
- "made": "2026-11-18T21:26:57",
+ "made": "2026-12-23T20:32:35",
  "tables": {
   "databases": [
    {
@@ -12,8 +12,8 @@
     "updates": "rebuilt from NCBI by the build",
     "reference": "this work",
     "version": "2026.11 (Eukore 0.2.7)",
-    "species": "328262",
-    "both": "328262",
+    "species": "328027",
+    "both": "328027",
     "eukore_only": "-",
     "database_only": "-",
     "records": "9982341",
@@ -29,9 +29,9 @@
     "reference": "Tegenfeldt et al. 2025; Manni et al. 2021",
     "version": "eukaryota_odb12 2026-05-22",
     "species": "837",
-    "both": "837",
-    "eukore_only": "327425",
-    "database_only": "0",
+    "both": "836",
+    "eukore_only": "327191",
+    "database_only": "1",
     "records": "-",
     "bases": "-"
    },
@@ -44,9 +44,9 @@
     "updates": "versioned releases",
     "reference": "Tedersoo et al. 2024",
     "version": "2.1",
-    "species": "14869",
-    "both": "14750",
-    "eukore_only": "313512",
+    "species": "59144",
+    "both": "59025",
+    "eukore_only": "269002",
     "database_only": "119",
     "records": "-",
     "bases": "-"
@@ -77,9 +77,9 @@
     "reference": "-",
     "version": "4.5",
     "species": "58060",
-    "both": "57289",
-    "eukore_only": "270973",
-    "database_only": "771",
+    "both": "57288",
+    "eukore_only": "270739",
+    "database_only": "772",
     "records": "-",
     "bases": "-"
    },
@@ -93,9 +93,9 @@
     "reference": "Leray et al. 2022",
     "version": "GB274",
     "species": "295550",
-    "both": "280960",
-    "eukore_only": "47302",
-    "database_only": "14590",
+    "both": "280950",
+    "eukore_only": "47077",
+    "database_only": "14600",
     "records": "-",
     "bases": "-"
    },
@@ -125,9 +125,9 @@
     "reference": "Guillou et al. 2013",
     "version": "5.1.1",
     "species": "39265",
-    "both": "38424",
-    "eukore_only": "289838",
-    "database_only": "841",
+    "both": "38422",
+    "eukore_only": "289605",
+    "database_only": "843",
     "records": "157866",
     "bases": "222921283"
    },
@@ -142,7 +142,7 @@
     "version": "v1.2",
     "species": "5273",
     "both": "5273",
-    "eukore_only": "322989",
+    "eukore_only": "322754",
     "database_only": "0",
     "records": "-",
     "bases": "-"
@@ -158,7 +158,7 @@
     "version": "138.2",
     "species": "22688",
     "both": "22038",
-    "eukore_only": "306224",
+    "eukore_only": "305989",
     "database_only": "650",
     "records": "42480",
     "bases": "74626333"
@@ -173,9 +173,9 @@
     "reference": "Abarenkov et al. 2024",
     "version": "10.0 (2025-02-19)",
     "species": "58038",
-    "both": "21623",
-    "eukore_only": "306639",
-    "database_only": "36415",
+    "both": "21611",
+    "eukore_only": "306416",
+    "database_only": "36427",
     "records": "113118",
     "bases": "66004825"
    }
@@ -186,48 +186,54 @@
     "rank": "species",
     "ncbi_named": "783153",
     "ncbi_genome": "33466",
-    "eukore_genome": "33460",
-    "eukore": "328262"
+    "eukore_genome": "33225",
+    "eukore": "328027",
+    "eukore_busco": "30609"
    },
    {
     "supergroup": "all",
     "rank": "genus",
     "ncbi_named": "98437",
     "ncbi_genome": "14322",
-    "eukore_genome": "14322",
-    "eukore": "75305"
+    "eukore_genome": "14256",
+    "eukore": "75271",
+    "eukore_busco": "13229"
    },
    {
     "supergroup": "all",
     "rank": "family",
     "ncbi_named": "9107",
     "ncbi_genome": "3945",
-    "eukore_genome": "3945",
-    "eukore": "8512"
+    "eukore_genome": "3930",
+    "eukore": "8510",
+    "eukore_busco": "3695"
    },
    {
     "supergroup": "all",
     "rank": "order",
     "ncbi_named": "1451",
     "ncbi_genome": "1013",
-    "eukore_genome": "1013",
-    "eukore": "1416"
+    "eukore_genome": "1008",
+    "eukore": "1416",
+    "eukore_busco": "960"
    },
    {
     "supergroup": "all",
     "rank": "class",
     "ncbi_named": "316",
     "ncbi_genome": "274",
-    "eukore_genome": "274",
-    "eukore": "310"
+    "eukore_genome": "272",
+    "eukore": "310",
+    "eukore_busco": "260"
    },
    {
     "supergroup": "all",
     "rank": "phylum",
     "ncbi_named": "80",
     "ncbi_genome": "73",
-    "eukore_genome": "73",
-    "eukore": "79"
+    "eukore_genome": "72",
+    "eukore": "79",
+    "eukore_busco": "69"
    }
   ],
   "content": [
@@ -430,8 +436,8 @@
     "ncbi_name": "Fusarium",
     "rank": "genus",
     "status": "genome",
-    "eukore_genome": "290",
-    "eukore": "325",
+    "eukore_genome": "288",
+    "eukore": "323",
     "ncbi_genome": "290",
     "loci": "138",
     "rrna_records": "3235",
@@ -1929,7 +1935,7 @@
     "database": "MIDORI2",
     "marker": "mitochondrial genes",
     "records": "912289",
-    "agree": "870050",
+    "agree": "907235",
     "disagree": "4412",
     "unlike": "0",
     "undecided": "642",
@@ -4447,38 +4453,44 @@
    "species": {
     "ncbi_named": 783153,
     "ncbi_genome": 33466,
-    "eukore_genome": 33460,
-    "eukore": 328262
+    "eukore_genome": 33225,
+    "eukore": 328027,
+    "eukore_busco": 30609
    },
    "genus": {
     "ncbi_named": 98437,
     "ncbi_genome": 14322,
-    "eukore_genome": 14322,
-    "eukore": 75305
+    "eukore_genome": 14256,
+    "eukore": 75271,
+    "eukore_busco": 13229
    },
    "family": {
     "ncbi_named": 9107,
     "ncbi_genome": 3945,
-    "eukore_genome": 3945,
-    "eukore": 8512
+    "eukore_genome": 3930,
+    "eukore": 8510,
+    "eukore_busco": 3695
    },
    "order": {
     "ncbi_named": 1451,
     "ncbi_genome": 1013,
-    "eukore_genome": 1013,
-    "eukore": 1416
+    "eukore_genome": 1008,
+    "eukore": 1416,
+    "eukore_busco": 960
    },
    "class": {
     "ncbi_named": 316,
     "ncbi_genome": 274,
-    "eukore_genome": 274,
-    "eukore": 310
+    "eukore_genome": 272,
+    "eukore": 310,
+    "eukore_busco": 260
    },
    "phylum": {
     "ncbi_named": 80,
     "ncbi_genome": 73,
-    "eukore_genome": 73,
-    "eukore": 79
+    "eukore_genome": 72,
+    "eukore": 79,
+    "eukore_busco": 69
    }
   }
  },
@@ -4487,27 +4499,27 @@
   {
    "name": "breadth_ranks",
    "file": "figures/breadth_ranks.png",
-   "caption": "The breadth above the species. Left: eukaryote taxa at each rank, NCBI's named ones (a species: a binomial, no placeholder or hybrid; a higher taxon: one holding such a species), those NCBI holds a genome of, and Eukore's (with a genome; with any record). Right: per group, Eukore's taxa with a genome of NCBI's with one (a higher taxon counts in every group one of its species is of)."
+   "caption": "The breadth above the species. Left: eukaryote taxa at each rank, NCBI's named ones (a species: a binomial, no placeholder or hybrid; a higher taxon: one holding such a species), those NCBI holds a genome of, and Eukore's (with a BUSCO gene called in its genome; with any record). Right: per group, Eukore's taxa with a BUSCO gene of NCBI's with a genome (a higher taxon counts in every group one of its species is of)."
   },
   {
    "name": "content",
    "file": "figures/content.png",
-   "caption": "The markers one species links. Left: the species holding each marker kind from any source (their genome, a RefSeq organelle genome, a published read) and from their genome's own assembly; ITS: ITS1, 5.8S and ITS2 on one record; operon: 18S to 28S on one record. Right: per group, the species holding it from their own assembly, of all the group's species."
+   "caption": "The markers one species links. Left: the species holding each marker kind from any source (their genome, a RefSeq organelle genome, a published read) and from their genome's own assembly; ITS: ITS1, 5.8S and ITS2 on one record; operon: 18S to 28S on one record. Right: per group, the species holding it from their own assembly, of all the group's species. As counted on 2026-11-18, with the rRNA records and organelle genes of confidence low (the code leaves them out since 2026-12-23)."
   },
   {
    "name": "upset",
    "file": "figures/upset.png",
-   "caption": "The species by the databases that hold them: each bar the species exactly those databases hold (the dots below; the largest combinations, and what Eukore holds alone), blue where Eukore is one of them; left, each database's species. A database's species are those NCBI names (its names matched to NCBI's); ROD and BUSCO's dataset, Eukore's own sources, are left out."
+   "caption": "The species by the databases that hold them: each bar the species exactly those databases hold (the dots below; the largest combinations, and what Eukore holds alone), blue where Eukore is one of them; left, each database's species. A database's species are those NCBI names (its names matched to NCBI's); ROD and BUSCO's dataset, Eukore's own sources, are left out. As counted on 2026-11-18, which the code corrects since 2026-12-23: EUKARYOME by its long reads alone, and as Eukore's 235 species it holds no record of (in EukDetect2's and MetaPhlAn4's rows of the table too). Eukore alone holds 14,600 to 14,900 species, not 15,384."
   },
   {
    "name": "novel",
    "file": "figures/novel.png",
-   "caption": "The species a genome is the first sequence of a marker for. Left: per marker, the species Eukore holds it of from their genome's own assembly, and those of them that none of the marker's references the build read names (by name, synonym or taxid: an upper bound, a reference may name a species otherwise). Right: their share per group."
+   "caption": "The species a genome is the first sequence of a marker for. Left: per marker, the species Eukore holds it of from their genome's own assembly, and those of them that none of the marker's references the build read names (by name, synonym or taxid: an upper bound, a reference may name a species otherwise). Right: their share per group. As counted on 2026-11-18, with the rRNA records and organelle genes of confidence low (the code leaves them out since 2026-12-23)."
   },
   {
    "name": "agreement",
    "file": "figures/agreement.png",
-   "caption": "Where Eukore and another database hold the same species' marker: the records that agree with Eukore's genomes' sequence, those that are another species' gene (one of the two is misnamed) and those unlike the species' own genome's (agreement_records.tsv lists both). EUKARYOME's and ROD's reads by the build's own-species check, MIDORI2's by its reference screen, PR2's and SILVA's 18S and UNITE's ITS by alignment to the genomes' own 18S and ITS (97% or more alike to the species' own genome's agree)."
+   "caption": "Where Eukore and another database hold the same species' marker: the records that agree with Eukore's genomes' sequence, those that are another species' gene (one of the two is misnamed) and those unlike the species' own genome's (agreement_records.tsv lists both). EUKARYOME's and ROD's reads by the build's own-species check, MIDORI2's by its reference screen, PR2's and SILVA's 18S and UNITE's ITS by alignment to the genomes' own 18S and ITS (97% or more alike to the species' own genome's agree; undecided where other species' filled the list of hits). PR2's, SILVA's and UNITE's as counted on 2026-11-18: of their records counted as another species' (3,208, 1,057 and 404) those without a hit to their own species' genome (2,876, 959 and 297), and some of the unlike, may be undecided, their list of 50 hits full of relatives; the code tells them since 2026-12-23."
   },
   {
    "name": "quality",

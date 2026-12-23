@@ -68,10 +68,10 @@ NOT_IN_BREADTH = ("ROD", benchmarks.ODB_NAME)  # ROD's operons are Eukore's reco
 TICK_LABELS = {"Eukore exons": "Eukore\nexons", "Eukore 18S": "Eukore\n18S", "EukDetect2": "Euk-\nDetect2",
                "MetaPhlAn4": "MetaPhlAn\n4", "PR2": "PR2\n(18S)", "SILVA": "SILVA\n(18S)", "UNITE": "UNITE\n(ITS)"}
 FATES = (("chosen", BLUE[550]), ("chosen, flagged", BLUE[400]), ("model species", BLUE[700]),
-         ("no assembly (records)", BLUE[250]),
+         ("no assembly (records)", BLUE[250]), ("TOGA2's genome", SERIES[2]),
          # an isolate-named species merged into a named one (since 2026-11-20, eukore/same_species.py: FATE)
          ("merged into a named species", BLUE[100]),
-         ("every assembly excluded", "#b9b8b2"),
+         ("every assembly excluded", "#b9b8b2"), ("every assembly excluded, kept", SERIES[1]),
          # an isolate-named species dropped as another's twin (since 2026-12-09, eukore/dropped.py: FATE)
          ("dropped: an isolate's twin", NONE), ("placeholder", NONE),
          ("hybrid", NONE), ("not a species", NONE), ("not in the taxdump", NONE), ("no download", NONE))
@@ -79,6 +79,10 @@ MIN_READS_LABEL = "3 or more, 1% or more of those placed,"  # eukore_bench/reads
 DETECT_MODES = (("in", "species, its species in the reference", SERIES[0]),
                 ("held_out", "genus, its species held out", BLUE[250]),
                 ("novel", "class, its order held out", SERIES[2]))
+# labels.tsv's columns (benchmarks.MATCHES): how a reference names a species
+LABEL_PARTS = (("taxid", "by its taxid", BLUE[700]), ("species", "by its name", BLUE[550]),
+               ("synonym", "by a synonym", BLUE[400]), ("genus", "by its genus", BLUE[250]),
+               ("upward", "by a clade above", BLUE[100]), ("none", "not named", NONE))
 VERDICTS = ("concordant", "similar", "discordant", "missed")
 VERDICT_COLORS = [BLUE[550], BLUE[400], BLUE[250], NONE]
 SOURCE_NAMES = {"ncbi": "NCBI", "ensembl": "Ensembl", "toga2": "TOGA2", "veupathdb": "VEuPathDB", "-": "NCBI"}
@@ -650,8 +654,16 @@ def overlap(bench, package, out, fmt):
     return save(fig, out, "overlap", fmt)
 
 
-def completeness(bench, package, out, fmt):
+def kept_genomes(bench):
+    """completeness.tsv's rows of the genomes whose copies the package holds (benchmarks.copies_kept, as summary.json
+    counts them; since 2026-12-23, until then the genomes too poor to keep were drawn too), and how many it left out."""
     rows = read(os.path.join(bench, "completeness.tsv"))
+    kept = [r for r in rows if benchmarks.copies_kept(r)]
+    return kept, len(rows) - len(kept)
+
+
+def completeness(bench, package, out, fmt):
+    rows, left_out = kept_genomes(bench)
     if not rows:
         return None
     by = collections.defaultdict(list)
@@ -675,12 +687,15 @@ def completeness(bench, package, out, fmt):
     pct_axis(b)
     b.grid(axis="x")
     b.set_title("Each genome's complete BUSCOs (bar: median)")
+    if left_out:
+        b.text(1.0, -0.12, f"{left_out:,} genomes too poor to keep not drawn", transform=b.transAxes, fontsize=8,
+               color=MUTED, ha="right", va="top")
     b.tick_params(axis="y", length=0)
     return save(fig, out, "completeness", fmt)
 
 
 def completeness_vs_assembly(bench, package, out, fmt):
-    rows = [r for r in read(os.path.join(bench, "completeness.tsv")) if num(r["contigs"]) and num(r["genome_size"])]
+    rows = [r for r in kept_genomes(bench)[0] if num(r["contigs"]) and num(r["genome_size"])]
     if not rows:
         return None
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
@@ -937,7 +952,7 @@ def resolution(bench, package, out, fmt):
     a.legend([matplotlib.patches.Patch(color=SERIES[i]) for i in range(len(markers))],
              ["BUSCO coding sequences" if m == BUSCOS else "18S" for m in markers], loc="lower left")
     loci = sorted(((r["marker"], int(r["under_99"]) / int(r["copies"])) for r in rows
-                   if r["shared_rank"] == "all" and r["marker"] not in (BUSCOS, "18S") and int(r["copies"]) >= 3),
+                   if r["shared_rank"] == "all" and r["marker"].endswith("at2759") and int(r["copies"]) >= 3),
                   key=lambda kv: -kv[1])
     if loci:
         b.bar(range(len(loci)), [v for _m, v in loci], width=0.82, color=SERIES[0], edgecolor=SURFACE,
@@ -1041,7 +1056,7 @@ def flags(bench, package, out, fmt):
 
 def confidence(bench, package, out, fmt):
     rows = []
-    copies = read(os.path.join(bench, "completeness.tsv"))
+    copies = kept_genomes(bench)[0]
     if copies:
         rows.append(("BUSCO copies", {t: sum(int(r.get(t) or 0) for r in copies) for t in TIER_COLORS}))
     by = collections.defaultdict(collections.Counter)
@@ -1173,15 +1188,18 @@ def primers(bench, package, out, fmt):
     pairs = sorted({r["pair"] for r in rows})
     groups = ["all"] + group_order({r["supergroup"] for r in rows if r["supergroup"] != "all"})
     at = {(r["pair"], r["supergroup"]): r for r in rows}
-    matrix = [[num(at[(p, g)]["share"], 0) if (p, g) in at else float("nan") for g in groups] for p in pairs]
+    # of the species whose record holds both primers' sites: a published barcode is cut at them (since 2026-12-23; a
+    # table before 2026-11-17 has the share of all species alone)
+    share, of = ("share_of_sites", "with_sites") if "with_sites" in rows[0] else ("share", "species")
+    matrix = [[num(at[(p, g)][share], float("nan")) if (p, g) in at else float("nan") for g in groups] for p in pairs]
     fig, ax = plt.subplots(figsize=(1.0 * len(groups) + 3, 0.36 * len(pairs) + 1.8))
     ax.imshow(matrix, aspect="auto", cmap=SEQUENTIAL, vmin=0, vmax=1)
     for i, p in enumerate(pairs):
         for j, g in enumerate(groups):
             r = at.get((p, g))
-            if r:
-                v = num(r["share"], 0)
-                ax.text(j, i, f"{v:.0%}\n{int(r['amplified']):,}/{int(r['species']):,}", ha="center", va="center",
+            if r and int(r[of]):
+                v = num(r[share], 0)
+                ax.text(j, i, f"{v:.0%}\n{int(r['amplified']):,}/{int(r[of]):,}", ha="center", va="center",
                         fontsize=6.5, color=SURFACE if v > 0.55 else INK)
     ax.set_xticks(range(len(groups)), groups, rotation=30, ha="left", rotation_mode="anchor")
     ax.xaxis.tick_top()
@@ -1190,7 +1208,8 @@ def primers(bench, package, out, fmt):
     ax.tick_params(length=0)
     for side in ("left", "bottom"):
         ax.spines[side].set_visible(False)
-    ax.set_title("In-silico PCR: the species a primer pair amplifies, of those with a record it runs on", pad=40)
+    ax.set_title("In-silico PCR: the species a primer pair amplifies, of those with a record "
+                 + ("that holds both its sites" if of == "with_sites" else "it runs on"), pad=40)
     return save(fig, out, "primers", fmt)
 
 
@@ -1221,17 +1240,16 @@ def labels(bench, package, out, fmt):
     rows = read(os.path.join(bench, "labels.tsv"))
     if not rows:
         return None
-    parts = ("species", "synonym", "genus", "none")
-    overall = [(r["reference"], {p: int(r[p]) for p in parts}) for r in rows if r["supergroup"] == "all"]
+    parts = [p for p, _l, _c in LABEL_PARTS]
+    overall = [(r["reference"], {p: int(r.get(p) or 0) for p in parts}) for r in rows if r["supergroup"] == "all"]
     groups = group_order(r["supergroup"] for r in rows if r["supergroup"] != "all")
     refs = [r for r, _c in overall]
-    share = {(r["supergroup"], r["reference"]): (int(r["species"]) + int(r["synonym"])) /
-             max(1, sum(int(r[p]) for p in parts)) for r in rows}
+    share = {(r["supergroup"], r["reference"]): sum(int(r.get(p) or 0) for p in benchmarks.NAMED) /
+             max(1, sum(int(r.get(p) or 0) for p in parts)) for r in rows}
     fig, (a, b) = plt.subplots(1, 2, figsize=(10.5, max(2.8, 0.36 * len(groups) + 1.6)),
                                gridspec_kw=dict(width_ratios=(1.4, 1), wspace=0.45))
-    handles, names = stacked(a, overall, parts, [BLUE[550], BLUE[400], BLUE[250], NONE],
-                             ("by its name", "by a synonym", "by its genus", "not named"))
-    legend_below(a, handles, names)
+    handles, names = stacked(a, overall, parts, [c for _p, _l, c in LABEL_PARTS], [l for _p, l, _c in LABEL_PARTS])
+    legend_below(a, handles, names, ncol=3)
     a.set_title("Species named in each reference")
     matrix = [[share.get((g, ref), 0) for ref in refs] for g in groups]
     b.imshow(matrix, aspect="auto", cmap=SEQUENTIAL, vmin=0, vmax=1)
@@ -1479,13 +1497,15 @@ def breadth_ranks(bench, package, out, fmt):
     if is_trial(package):  # a trial's few clades: the groups it holds none of say nothing
         groups = [g for g in groups if any(num(at[(g, rank)]["eukore"], 0) for rank in TAXON_RANKS if (g, rank) in at)]
     base = "ncbi_genome" if any(num(r["ncbi_genome"]) for r in rows) else "ncbi_named"
+    # a genome read may have given no BUSCO gene (eukore_busco since 2026-12-23; an older table: every genome read)
+    held, what = ("eukore_busco", "a BUSCO gene") if "eukore_busco" in rows[0] else ("eukore_genome", "a genome")
     fig, (a, b) = plt.subplots(1, 2, figsize=(11.5, max(3.6, min(6.5, 0.3 * len(groups) + 1.9))),
                                gridspec_kw=dict(width_ratios=(1, 1.25), wspace=0.5))
     top = 1
     for y, rank in enumerate(TAXON_RANKS):
         r = at.get(("all", rank), {})
         named, genome = num(r.get("ncbi_named"), 0), num(r.get("ncbi_genome"), 0)
-        mine, every = num(r.get("eukore_genome"), 0), num(r.get("eukore"), 0)
+        mine, every = num(r.get(held), 0), num(r.get("eukore"), 0)
         if named:
             a.plot([0, named], [y, y], color=NONE, linewidth=5, solid_capstyle="round", zorder=1)
         if genome:
@@ -1513,7 +1533,7 @@ def breadth_ranks(bench, package, out, fmt):
                      Line2D([], [], linestyle="", marker="o", color=SERIES[0], markersize=5.5),
                      Line2D([], [], linestyle="", marker="o", markerfacecolor=SURFACE, markeredgecolor=SERIES[0],
                             markersize=5.5)],
-                 ["NCBI: named", "NCBI: with a genome", "Eukore: with a genome (share of NCBI's)",
+                 ["NCBI: named", "NCBI: with a genome", f"Eukore: with {what} (share of NCBI's)",
                   "Eukore: any record"], ncol=2)
     matrix = []
     for g in groups:
@@ -1521,10 +1541,10 @@ def breadth_ranks(bench, package, out, fmt):
         for rank in TAXON_RANKS:
             r = at.get((g, rank), {})
             of = num(r.get(base), 0)
-            line.append(min(1.0, num(r.get("eukore_genome"), 0) / of) if of else None)
+            line.append(min(1.0, num(r.get(held), 0) / of) if of else None)
         matrix.append(line)
     heatmap(b, matrix, groups, TAXON_RANKS)
-    b.set_title("Eukore's taxa with a genome, of NCBI's " + ("with a genome" if base == "ncbi_genome" else "named"))
+    b.set_title(f"Eukore's taxa with {what}, of NCBI's " + ("with a genome" if base == "ncbi_genome" else "named"))
     return save(fig, out, "breadth_ranks", fmt)
 
 
@@ -2047,14 +2067,15 @@ FIGURES = (
      "breadth, overlap, holdout, orthodb, annotation, resolution, intraspecific/barcode_gap, detection, reads"),
     ("selection", selection, "The genome set: what became of NCBI's taxa with an assembly, per supergroup.",
      "selection"),
-    ("overlap", overlap, "Species in Eukore (any record) and in each other database the build read (PR2, EUKARYOME's "
-                         "long reads, KSGP, ROD, BUSCO's OrthoDB dataset, the compared references), per supergroup.",
+    ("overlap", overlap, "Species in Eukore (any record) and in each other database the build read (PR2, EUKARYOME, "
+                         "KSGP, ROD, BUSCO's OrthoDB dataset, the compared references), per supergroup.",
      "overlap"),
     ("breadth_ranks", breadth_ranks,
      "The breadth above the species. Left: eukaryote taxa at each rank, NCBI's named ones (a species: a binomial, "
      "no placeholder or hybrid; a higher taxon: one holding such a species), those NCBI holds a genome of, and "
-     "Eukore's (with a genome; with any record). Right: per group, Eukore's taxa with a genome of NCBI's with one "
-     "(a higher taxon counts in every group one of its species is of).", "breadth_ranks"),
+     "Eukore's (with a BUSCO gene called in its genome; with any record). Right: per group, Eukore's taxa with a "
+     "BUSCO gene of NCBI's with a genome (a higher taxon counts in every group one of its species is of).",
+     "breadth_ranks"),
     ("content", content,
      "The markers one species links. Left: the species holding each marker kind from any source (their genome, a "
      "RefSeq organelle genome, a published read) and from their genome's own assembly; ITS: ITS1, 5.8S and ITS2 on "
@@ -2077,9 +2098,10 @@ FIGURES = (
     ("agreement", agreement,
      "Where Eukore and another database hold the same species' marker: the records that agree with Eukore's genomes' "
      "sequence, those that are another species' gene (one of the two is misnamed) and those unlike the species' "
-     "own genome's (agreement_records.tsv lists both). EUKARYOME's and ROD's reads by the build's own-species check, MIDORI2's by its reference screen, PR2's and "
-     "SILVA's 18S and UNITE's ITS by alignment to the genomes' own 18S and ITS (97% or more alike to the species' "
-     "own genome's agree).", "agreement, agreement_records"),
+     "own genome's (agreement_records.tsv lists both). EUKARYOME's and ROD's reads by the build's own-species check, "
+     "MIDORI2's by its reference screen, PR2's and SILVA's 18S and UNITE's ITS by alignment to the genomes' own 18S "
+     "and ITS (97% or more alike to the species' own genome's agree; undecided where other species' filled the list "
+     "of hits).", "agreement, agreement_records"),
     ("quality", quality,
      "The records each check flags, per group: the genomes (NCBI's and its FCS-GX and ANI reports' flags, copies "
      "another clade's, a duplicated genome, a genetic code that differs), the BUSCO copies, the rRNA records and the "
@@ -2093,9 +2115,10 @@ FIGURES = (
      "loci Single in the most of them placed on BUSCO's profiles, FastTree). Left: NCBI's taxa with two genomes or "
      "more that are one branch of the unrooted tree. Right: the tree, the groups of its tips along it (bands), the "
      "genomes placed apart from their taxon marked.", "tree.nwk, tree_tips, tree_taxa, tree_strays"),
-    ("completeness", completeness, "BUSCO completeness per supergroup and per genome.", "completeness"),
-    ("completeness_vs_assembly", completeness_vs_assembly, "Completeness against the assembly's contiguity.",
-     "completeness"),
+    ("completeness", completeness, "BUSCO completeness per supergroup and per genome, of the genomes whose copies the "
+                                   "package holds.", "completeness"),
+    ("completeness_vs_assembly", completeness_vs_assembly, "Completeness against the assembly's contiguity, of the "
+                                                           "same genomes.", "completeness"),
     ("loci_call_rates", loci_call_rates, "Each BUSCO's call rate per supergroup (the loci a user chooses among).",
      "busco/loci.tsv"),
     ("orthodb", orthodb, "Calls against OrthoDB's gene models, with and without the species' own proteins.",
@@ -2128,9 +2151,10 @@ FIGURES = (
                                  "and assembly level: tandem arrays collapse in an assembly, so these are not the "
                                  "genomes' copy numbers.", "rrna_copies"),
     ("primers", primers, "In-silico PCR: per primer pair and supergroup, the species it amplifies of those with a "
-                         "record it runs on.", "primers"),
+                         "record that holds both its sites (a published barcode is cut at its primers).", "primers"),
     ("organelle", organelle, "Species with each organelle gene.", "organelle"),
-    ("labels", labels, "Species named in PR2, EUKARYOME, KSGP, SILVA, UNITE and MIDORI2.", "labels"),
+    ("labels", labels, "How PR2, EUKARYOME, KSGP, SILVA, UNITE and MIDORI2 name Eukore's species (every species, "
+                       "whatever marker it is held for). Right: those named by taxid, name or synonym.", "labels"),
     ("marker_reads", marker_reads, "Reads simulated from Eukore's own markers' loci (BUSCO genes and rRNA) per "
                                    "reference: species recall (species in), genus recall and precision (held out). "
                                    "Eukore's genes, so the other references, which hold other genes, are measured on "

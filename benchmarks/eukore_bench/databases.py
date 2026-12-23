@@ -15,6 +15,7 @@ benchmarks/README.md):
   SILVA's 18S, UNITE's ITS (ITS1, 5.8S and ITS2; SILVA and UNITE since 2026-11-17);
   agreement_records.tsv lists that reference's records that are another species' gene (`disagree`) or unlike the
   species' own genome's (`unlike`): one of the two databases holds another organism's sequence, or a divergent copy.
+  A record whose list of hits was full before its own species' came is `undecided` (since 2026-12-23).
 
     python3 -m eukore_bench.databases --package OUT/Eukore_2026.11 --bench BENCH --out RESULTS [-t 8]
 """
@@ -40,7 +41,7 @@ DATABASE_COLUMNS = ("database",) + WORDS + ("version", "species", "both", "eukor
 UPSET_COLUMNS = ("supergroup", "databases", "n", "eukore", "species")
 NOVEL_COLUMNS = ("supergroup", "marker", "references", "genome", "named", "new")
 # a marker's references: those whose species names say whether a species' marker is published (species.tsv's
-# <reference>_match columns; ROD's species of database_species.tsv). The build reads EUKARYOME's long reads alone
+# <reference>_match columns; ROD's species of database_species.tsv)
 NOVEL = (("18S", "18S", ("PR2", "SILVA", "KSGP", "EUKARYOME")), ("ITS", "ITS", ("UNITE", "EUKARYOME")),
          ("operon", "operon", ("ROD", "EUKARYOME")), ("mitochondrial genes", "mitochondrion", ("MIDORI2",)))
 NAMED = ("taxid", "species", "synonym")  # a <reference>_match that names the species itself
@@ -55,6 +56,7 @@ SSU_REFERENCES = tuple(n for n, m in MARKER_REFERENCES.items() if m == "18S")
 AGREE = 0.97        # a reference's record this alike to the species' own genome's: the same species' gene (UNITE's
                     # species hypotheses of 97% at their widest, 98.5% the default)
 MARGIN = 0.02       # this alike to another species' genome's, and nearer to it by this: that species' gene
+MAX_HITS = 50       # minimap2's -N: the hits a record gets beside its best (paf_hits: a full list)
 MIN_COVER = 0.8     # of the record, or of Eukore's (a record longer than it: the operon's other parts)
 MIN_LENGTH = {"18S": 500, "ITS": 300}  # an ITS of 300 bases or more: ITS1, 5.8S and ITS2 of most fungi, 450-700
 RANKS = ("genus", "family", "order", "class", "phylum")
@@ -65,15 +67,20 @@ RANKS = ("genus", "family", "order", "class", "phylum")
 def species_sets(out, species, theirs, ncbi):
     """{database: its NCBI species} of the build's database_species.tsv (PR2's names, EUKARYOME, KSGP, SILVA, UNITE,
     MIDORI2, ROD, BUSCO's dataset), compare.py's other references (theirs: of the same name, theirs) and Eukore's
-    own (any record)."""
+    own (any record: resource.any_record)."""
     sets = collections.defaultdict(set)
     for r in benchmarks.rows_of(os.path.join(out, "database_species.tsv")):
         sets[r["database"]].add(int(r["species_taxid"]))
+    # database_species.tsv has the species of EUKARYOME's long reads; species.tsv says which its SSU set names too
+    # (since 2026-12-23: the 2026-11 build's table had 14,869 of the 59,144)
+    if "EUKARYOME" in sets:
+        sets["EUKARYOME"] |= {ncbi.merged.get(int(t), int(t)) for t, r in species.items()
+                              if r.get("eukaryome_match") in NAMED}
     for name, held in (theirs or {}).items():
         sets[name] = set(held)
     # a species the taxonomy given does not hold (one older than the build's: resource.unknown_species) is Eukore's
     # all the same (since 2026-11-17)
-    sets[EUKORE] = {t for t in (ncbi.merged.get(int(x), int(x)) for x in species)
+    sets[EUKORE] = {t for t in (ncbi.merged.get(int(x), int(x)) for x, r in species.items() if resource.any_record(r))
                     if ncbi.rank.get(t, "species") == "species"}
     return dict(sets)
 
@@ -156,10 +163,11 @@ def published_agreement(package):
         screen = None
     if screen and screen.get("screened"):
         wrong = sum(int(screen.get(k, 0)) for k in ("misnamed", "chimera", "other_gene"))
+        weak = int(screen.get("weak", 0))
+        # not less `flagged`: the first pass's, most of them cleared by the second (since 2026-12-23)
         rows.append(dict(database="MIDORI2", marker="mitochondrial genes", records=screen["screened"],
-                         agree=int(screen["screened"]) - int(screen.get("flagged", 0)), disagree=wrong,
-                         unlike=0, undecided=int(screen.get("weak", 0)), species="-", species_agree="-",
-                         species_differ="-",
+                         agree=int(screen["screened"]) - wrong - weak, disagree=wrong, unlike=0, undecided=weak,
+                         species="-", species_agree="-", species_differ="-",
                          how="the build's reference screen (reference_screen.tsv)"))
     return rows
 
@@ -201,9 +209,9 @@ def eukore_marker(package, species, fasta, marker="18S"):
 
 
 def paf_hits(path):
-    """A minimap2 PAF's alignments per query (consecutive) -> (query, [(identity, target)]) of those covering
-    MIN_COVER of the query or of the target."""
-    query, hits = None, []
+    """A minimap2 PAF's alignments per query (consecutive) -> (query, [(identity, target)] of those covering
+    MIN_COVER of the query or of the target, whether its list was full: MAX_HITS secondary ones, tp:A:S)."""
+    query, hits, secondary = None, [], 0
     with open(path) as fh:
         for line in fh:
             f = line.rstrip("\n").split("\t")
@@ -211,26 +219,30 @@ def paf_hits(path):
                 continue
             if f[0] != query:
                 if query is not None:
-                    yield query, hits
-                query, hits = f[0], []
+                    yield query, hits, secondary >= MAX_HITS
+                query, hits, secondary = f[0], [], 0
+            secondary += "tp:A:S" in f[12:]
             cover = max((int(f[3]) - int(f[2])) / max(1, int(f[1])), (int(f[8]) - int(f[7])) / max(1, int(f[6])))
             if int(f[10]) and cover >= MIN_COVER:
                 hits.append((int(f[9]) / int(f[10]), f[5]))
     if query is not None:
-        yield query, hits
+        yield query, hits, secondary >= MAX_HITS
 
 
-def verdict_of(hits, taxa, sp):
+def verdict_of(hits, taxa, sp, full=False):
     """A reference's record of species sp against Eukore's 18S (hits [(identity, record)]) -> (verdict, its best
     identity to the species' own genome's or None, (identity, species) of its best other species or None): `agree`
     (AGREE or more to its own), `disagree` (AGREE or more to another species' and nearer to it by MARGIN: that
     species' gene under this name, or this species' genome another's), `unlike` (aligned, but under AGREE to its own
     genome's, or to others' alone: the two databases hold the species' 18S otherwise; a divergent copy, or one of
-    the two is another organism's), `undecided` (not aligned to any)."""
+    the two is another organism's), `undecided` (not aligned to any; since 2026-12-23 also where its list of hits was
+    full (paf_hits) without its own species': 50 relatives of one 18S fill it, and its own may be as near)."""
     own = max((i for i, t in hits if taxa.get(t) == sp), default=None)
     other = max(((i, taxa[t]) for i, t in hits if t in taxa and taxa[t] != sp), default=None)
     if own is not None and own >= AGREE:
         return "agree", own, other
+    if own is None and full:
+        return "undecided", own, other
     if other and other[0] >= AGREE and other[0] >= (own or 0) + MARGIN:
         return "disagree", own, other
     return ("unlike" if own is not None or other else "undecided"), own, other
@@ -271,18 +283,18 @@ def marker_agreement(package, species, name, fasta, table, ncbi, minimap2, threa
         return None, []
     paf, err = os.path.join(work, "hits.paf"), os.path.join(work, "minimap2.err")
     with open(paf, "w") as out, open(err, "w") as eh:
-        run = subprocess.run([minimap2, "-x", "asm20", "-c", "--secondary=yes", "-N", "50", "-p", "0.5",
+        run = subprocess.run([minimap2, "-x", "asm20", "-c", "--secondary=yes", "-N", str(MAX_HITS), "-p", "0.5",
                               "-t", str(max(1, threads)), ref, queries], stdout=out, stderr=eh)
     if run.returncode:
         with open(err) as eh:
             raise RuntimeError(f"minimap2 failed (exit {run.returncode}) on {name}: {eh.read().strip()[-300:]}")
     counts, by_species, records, seen = collections.Counter(), collections.defaultdict(set), [], set()
-    for rec, hits in paf_hits(paf):
+    for rec, hits, full in paf_hits(paf):
         sp = wanted.get(rec)
         if sp is None or rec in seen:
             continue
         seen.add(rec)
-        verdict, own, other = verdict_of(hits, taxa, sp)
+        verdict, own, other = verdict_of(hits, taxa, sp, full)
         counts[verdict] += 1
         by_species[sp].add(verdict)
         if verdict in ("disagree", "unlike"):
@@ -303,7 +315,7 @@ def marker_agreement(package, species, name, fasta, table, ncbi, minimap2, threa
                species_differ=differing(by_species),
                how=f"its records aligned to Eukore's genomes' {marker} (minimap2): {AGREE:.0%} or more alike to the "
                    f"species' own agree; as alike to another species' and nearer by {MARGIN:.0%} disagree; the "
-                   "other aligned ones are unlike")
+                   "other aligned ones are unlike, but undecided where other species' filled the list of hits")
     return row, sorted(records, key=lambda r: (r["verdict"], r["name"], r["record"]))
 
 

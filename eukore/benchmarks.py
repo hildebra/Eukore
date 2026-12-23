@@ -860,8 +860,9 @@ def breadth_rows(species, fates, other, ncbi):
 
 
 def reference_species(references, ncbi, inside=None, index=None):
-    """{reference name: its NCBI species} of labels.Reference's (PR2, EUKARYOME's long reads, KSGP): each species name
-    of the reference that is an NCBI species' name or synonym (rrna.name_index), within inside's clades."""
+    """{reference name: its NCBI species} of labels.Reference's (PR2, KSGP, EUKARYOME's long reads: paper() adds its
+    SSU set's): each species name of the reference that is an NCBI species' name or synonym (rrna.name_index), within
+    inside's clades."""
     index = index if index is not None else rrna.name_index(ncbi)
     out = {}
     for ref in references:
@@ -877,7 +878,7 @@ def reference_species(references, ncbi, inside=None, index=None):
 
 def overlap_rows(species, databases, ncbi):
     """overlap.tsv: per supergroup (and `all`) and database ({name: its NCBI species}) the database's species, those
-    in Eukore too, Eukore's alone and the database's alone. Eukore's: every species of species.tsv (genome or rRNA)."""
+    in Eukore too, Eukore's alone and the database's alone. species: Eukore's, species.tsv's rows with a record."""
     cache = {}
     mine = {int(t): r.get("supergroup", "-") for t, r in species.items()}
     rows = []
@@ -1053,8 +1054,13 @@ def paper(folder, out, ncbi, genomes, species, odb, fates, inside, summary, data
     if odb:
         databases[ODB_NAME] = {sp for sp in (ncbi.species_of(t) for t in odb.species())
                                if sp and ncbi.rank.get(sp) == "species" and (inside is None or inside(sp))}
+    if "EUKARYOME" in databases:  # its SSU set's species too (since 2026-12-23; until then its long reads' alone)
+        databases["EUKARYOME"] = databases["EUKARYOME"] | {
+            ncbi.merged.get(int(t), int(t)) for t, r in species.items() if r.get("eukaryome_match") in NAMED}
     if databases:
-        rows = overlap_rows(species, databases, ncbi)
+        # Eukore's: those it holds a record of (since 2026-12-23: 235 of the 2026-11-17 build's species have none)
+        rows = overlap_rows({t: r for t, r in species.items() if any(
+            count_of(r.get(k)) > 0 for k in ("loci", "rrna_records", "organelle_genes"))}, databases, ncbi)
         write(out, "overlap.tsv", OVERLAP_COLUMNS, rows)
         summary["overlap"] = {r["database"]: {k: r[k] for k in ("species", "both", "eukore_only", "database_only")}
                               for r in rows if r["supergroup"] == "all"}
@@ -1421,7 +1427,10 @@ def summary_md(s, name, clades=None, composition=None):
             of = f" of NCBI's {r['ncbi_genome']:,} with a genome" if isinstance(r.get("ncbi_genome"), int) else ""
             named = f" ({r['ncbi_named']:,} named)" if isinstance(r.get("ncbi_named"), int) else ""
             plural = {"genus": "genera", "family": "families", "class": "classes", "phylum": "phyla"}
-            lines.append(f"| {plural.get(rank, rank + 's')} with a genome; with any record | {r['eukore_genome']:,}{of}{named}; {r['eukore']:,} |")
+            held = [f"{r[k]:,}" for k in ("eukore_busco", "eukore") if isinstance(r.get(k), int)]  # since 2026-12-23
+            lines.append(f"| {plural.get(rank, rank + 's')} with a genome; "
+                         f"{'with a BUSCO gene; ' if len(held) > 1 else ''}with any record | "
+                         f"{r['eukore_genome']:,}{of}{named}; {'; '.join(held)} |")
     c = s.get("content")
     if c:
         lines.append("| species holding it from their own assembly (from any source) | " + "; ".join(

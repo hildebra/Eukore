@@ -89,6 +89,10 @@ class ChecksTest(unittest.TestCase):
         rows = checks.rdna_rows(self.package, self.species)  # the yeast: 100-200 published, 120 by its reads
         self.assertEqual([(r["species"], r["accession"], r["copies_reads"], r["units_assembled"], r["within"])
                           for r in rows], [("Saccharomyces cerevisiae", "Y", "120.4", "2", "t")])
+        # one number published, no range (since 2026-12-23: 58 copies were outside "55 to 55")
+        worm = {"6239": dict(name="Caenorhabditis elegans", representative="Y")}
+        self.assertEqual([(r["low"], r["copies_reads"], r["within"]) for r in checks.rdna_rows(self.package, worm)],
+                         [("-", "120.4", "-")])
 
     def test_run_and_figures(self):
         out = os.path.join(self.tmp.name, "results")

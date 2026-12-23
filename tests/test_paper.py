@@ -7,15 +7,20 @@ genomes chosen; the breadth table and the distance to BUSCO's dataset.
     python3 -m unittest discover -s tests -t tests
 """
 
+import bz2
+import contextlib
 import gzip
+import io
 import json
 import os
 import random
 import shutil
 import struct
 import sys
+import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -353,7 +358,6 @@ class FatesTest(unittest.TestCase):
             with gzip.open(fasta, "rt") as fh:
                 self.assertEqual(fh.read(), ">chr1\nACNNNGcaac\n>u2\nGGGTA\n")
             # TOGA2's genome fetched: its .2bit in --local_tmp (since 2026-11-08), none left anywhere after
-            from unittest import mock  # noqa: PLC0415
             out, scratch = os.path.join(tmp, "genomes"), os.path.join(tmp, "scratch")
             os.makedirs(out)
             os.makedirs(scratch)
@@ -459,6 +463,13 @@ class TablesTest(unittest.TestCase):
                                                                      "database_only")},
                              dict(species=2, both=1, eukore_only=1, database_only=1))
             self.assertEqual((rows[("PR2", "all")]["eukore_only"], rows[("ROD", "Metazoa")]["both"]), (2, 1))
+            # the build's own: EUKARYOME's species its SSU set's too, a species without a record not Eukore's
+            held = {t: dict(supergroup="Fungi", representative="t", loci=n, eukaryome_match=how)
+                    for t, n, how in (("4932", "9", "species"), ("28985", "0", "genus"))}
+            summary = {}
+            benchmarks.paper(tmp, tmp, ncbi, {}, held, None, None, None, summary, {"EUKARYOME": {27291}})
+            self.assertEqual(summary["overlap"]["EUKARYOME"],
+                             dict(species=2, both=1, eukore_only=0, database_only=1))
         genomes_ = {YEAST: dict(species_taxid="4932", level="Chromosome", contigs="17", rrna_18s="2", rdna_units="1",
                                 rdna_complete="1", source="model"),
                     "EUK_6253": dict(species_taxid="6253", source="no_assembly")}
@@ -502,6 +513,41 @@ class CompareReferencesTest(unittest.TestCase):
                 ("nucleus", "Novus|Novus_ignotus"),                           # neither
                 ("plastid", "Saccharomyces|Saccharomyces_cerevisiae")))]      # an organelle's
         self.assertEqual(got, [("R0", 4932), ("R1", 4930), ("R2", 4930), None, None])
+
+    def test_a_newer_download_is_converted_again(self):
+        # since 2026-12-23: a reference is made again when its download is another (the version said was the newer
+        # archive's, the records the older's), by the archive asked for last (mpa_vJun23 is after mpa_vJan26 by name
+        # alone), and one a killed run left is not taken for whole
+        from eukore_bench import prep  # noqa: PLC0415
+        with tempfile.TemporaryDirectory() as bench:
+            mpa, out = os.path.join(bench, "downloads", "metaphlan"), os.path.join(bench, "compare")
+            os.makedirs(mpa)
+
+            def archive(version, taxid, when):
+                with open(os.path.join(mpa, f"{version}.fna"), "w") as fh:
+                    fh.write(f">{taxid}__g\nACGT\n")
+                with tarfile.open(os.path.join(mpa, f"{version}.tar"), "w") as tar:
+                    tar.add(os.path.join(mpa, f"{version}.fna"), f"{version}.fna")
+                with bz2.open(os.path.join(mpa, f"{version}_marker_info.txt.bz2"), "wt") as fh:
+                    fh.write(f"{taxid}__g\t{{'clade': 't__EUK{taxid}', 'taxon': 'k__Eukaryota|t__EUK{taxid}'}}\n")
+                os.utime(os.path.join(mpa, f"{version}.tar"), (when, when))
+
+            def converted():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    prep.convert(bench, None, log=lambda t: None)
+                with open(os.path.join(out, "MetaPhlAn4_taxids.tsv")) as fh:
+                    return fh.read(), prep.versions(bench)["MetaPhlAn4"]
+            archive("mpa_vJun23", 4932, 1000)
+            self.assertEqual(converted(), ("4932__g\t4932\n", "mpa_vJun23"))
+            archive("mpa_vJan26", 5476, 2000)
+            self.assertEqual(prep.versions(bench)["MetaPhlAn4"], "mpa_vJun23")  # the records' own, not yet made again
+            self.assertEqual(converted(), ("5476__g\t5476\n", "mpa_vJan26"))
+            with mock.patch.object(prep.references, "main", side_effect=AssertionError("made again")):
+                converted()  # the same download: kept
+            os.remove(os.path.join(out, "MetaPhlAn4_source.tsv"))  # a run killed before its end
+            with open(os.path.join(out, "MetaPhlAn4_taxids.tsv"), "w") as fh:
+                fh.write("54")
+            self.assertEqual(converted()[0], "5476__g\t5476\n")
 
     def test_silva_and_unite_labelled_by_ncbi(self):
         # since 2026-11-17: SILVA's 18S (its RNA as DNA) and UNITE's ITS, for their agreement with the genomes'
@@ -570,8 +616,28 @@ class CompareReferencesTest(unittest.TestCase):
                 ("NC_000021.9", "GRCh38.p14", "Homo sapiens chromosome 21", 9606)])
             self.assertTrue(reads.background_url("NC_000021.9", "x").endswith("id=NC_000021.9&rettype=fasta&retmode=text"))
             open(os.path.join(tmp, "NC_000021.9.fna.gz"), "w").close()
-            self.assertEqual(reads.read_background(table, tmp), [("Homo_sapiens_chromosome_21",
-                                                                   os.path.join(tmp, "NC_000021.9.fna.gz"), 9606)])
+            missing = []
+            self.assertEqual(reads.read_background(table, tmp, missing), [
+                ("Homo_sapiens_chromosome_21", os.path.join(tmp, "NC_000021.9.fna.gz"), 9606)])
+            self.assertEqual(missing, ["GCF_000005845.2"])
+
+            # since 2026-12-23: a genome refused fails the step, once the others are fetched; E-utilities' error text
+            # is no chromosome, nor is one kept from before
+            def fetch(url, dest, gzip_check=True, check=None):
+                if url.endswith(".gz"):
+                    return "not found"
+                with open(dest, "w") as fh:
+                    fh.write(answer)
+                return check(dest)
+            with gzip.open(os.path.join(tmp, "NC_000021.9.fna.gz"), "wt") as fh:
+                fh.write("Error: too many requests\n")
+            for answer, refused in (("Error: too many requests\n", "GCF_000005845.2, NC_000021.9"),
+                                    (">NC_000021.9\nACGT\n", "GCF_000005845.2")):
+                with mock.patch.object(reads.util, "fetch_file", fetch), \
+                        self.assertRaisesRegex(OSError, f"not fetched: {refused}$"):
+                    reads.fetch_background(table, tmp, log=lambda t: None)
+            with gzip.open(os.path.join(tmp, "NC_000021.9.fna.gz"), "rt") as fh:
+                self.assertEqual(fh.read(), answer)
         cache = {}
         taxa = {"y": 4932, "p": 27291, "k": 28985, "c": 5476, "h": 9606}
         hits = [(0.99, "y"), (0.985, "p"), (0.95, "c")]

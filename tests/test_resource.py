@@ -67,12 +67,17 @@ class ResourceTest(unittest.TestCase):
         # NCBI's named species: every binomial of the fixtures; with a genome: three (the hybrid and the genus none)
         self.assertEqual(rows[("all", "species")],
                          dict(supergroup="all", rank="species", ncbi_named=8, ncbi_genome=3, eukore_genome=1,
-                              eukore=2))
+                              eukore=2, eukore_busco=1))
         # genera: the yeast's with a genome; Mysterium by its published read
-        self.assertEqual([rows[("all", "genus")][k] for k in resource.RANK_COLUMNS[2:]], [7, 3, 1, 2])
-        self.assertEqual([rows[("Fungi", "family")][k] for k in resource.RANK_COLUMNS[2:]], [3, 2, 1, 1])
+        self.assertEqual([rows[("all", "genus")][k] for k in resource.RANK_COLUMNS[2:]], [7, 3, 1, 2, 1])
+        self.assertEqual([rows[("Fungi", "family")][k] for k in resource.RANK_COLUMNS[2:]], [3, 2, 1, 1, 1])
         self.assertEqual(rows[("other eukaryotes", "phylum")]["eukore"], 1)
         self.assertEqual(rows[("other eukaryotes", "species")]["eukore"], 0)  # the read names a genus
+        # a genome that gave rRNA alone, one that gave nothing (since 2026-12-23): with a genome and no BUSCO gene;
+        # not held
+        species = dict(self.species, **{"28985": species_row("GCA_8.1", rrna=1), "5476": species_row("GCA_9.1")})
+        rows2 = {(r["supergroup"], r["rank"]): r for r in resource.rank_rows(species, self.taxa, self.ncbi, lin)}
+        self.assertEqual([rows2[("all", "species")][k] for k in resource.RANK_COLUMNS[2:]], [8, 3, 2, 3, 1])
         # a package's own taxonomy, a package before selection_taxa.tsv: neither of NCBI's counted
         rows = resource.rank_rows(self.species, [], self.ncbi, lin, whole=False)
         self.assertEqual({(r["ncbi_named"], r["ncbi_genome"]) for r in rows}, {("-", "-")})
@@ -93,15 +98,17 @@ class ResourceTest(unittest.TestCase):
         os.makedirs(os.path.join(folder, "rrna"))
         os.makedirs(os.path.join(folder, "organelle"))
         with open(os.path.join(folder, "rrna", "records.tsv"), "w") as fh:
-            fh.write("record\tkind\tspecies_taxid\taccession\tsource\tregions\n"
+            fh.write("record\tkind\tspecies_taxid\taccession\tsource\tregions\tconfidence\n"
                      f"a\trDNA\t4932\t{YEAST}\tgenome\t18S:0-1800,ITS1:1800-2100,5.8S:2100-2260,ITS2:2260-2500,"
-                     "28S:2500-5900\n"
-                     "b\t18S\t27291\t-\tEUKARYOME\t-\n"                       # a published 18S: no assembly's
-                     "c\trDNA\t27291\t-\tROD\t18S:0-1800,ITS1:1800-2100,5.8S:2100-2260\n"   # no ITS2: no ITS
-                     "d\t18S\t999\t-\tROD\t-\n")                              # no species of the package
+                     "28S:2500-5900\thigh\n"
+                     "b\t18S\t27291\t-\tEUKARYOME\t-\thigh\n"                 # a published 18S: no assembly's
+                     "c\trDNA\t27291\t-\tROD\t18S:0-1800,ITS1:1800-2100,5.8S:2100-2260\thigh\n"  # no ITS2: no ITS
+                     "d\t18S\t999\t-\tROD\t-\thigh\n"                         # no species of the package
+                     "e\t18S\t951\t-\tgenome\t-\tlow\n")                      # a bacterium's (since 2026-12-23)
         with open(os.path.join(folder, "organelle", "genes.tsv"), "w") as fh:
-            fh.write("record\tgene\torganelle\tspecies_taxid\tsource\taccession\n"
-                     "m\tCOX1\tmitochondrion\t4932\trefseq\t-\n")             # RefSeq's organelle genome
+            fh.write("record\tgene\torganelle\tspecies_taxid\tsource\taccession\tconfidence\n"
+                     "m\tCOX1\tmitochondrion\t4932\trefseq\t-\thigh\n"        # RefSeq's organelle genome
+                     "n\tCYTB\tmitochondrion\t27291\tMIDORI2\t-\tlow\n")     # another organism's
         at = {(r["supergroup"], r["marker"]): (r["of"], r["species"], r["same_assembly"])
               for r in resource.content_rows(folder, self.species)}
         self.assertEqual(at[("all", "BUSCO")], (3, 1, 1))
@@ -148,14 +155,15 @@ class ResourceTest(unittest.TestCase):
         summary = {"species": 1, "busco_loci": 3, "left_out": {}}
         resource.run(package, out, self.ncbi, self.species, summary, log=lambda t: None)
         self.assertEqual(summary["breadth_ranks"]["genus"],
-                         {"ncbi_named": 7, "ncbi_genome": 3, "eukore_genome": 1, "eukore": 2})
+                         {"ncbi_named": 7, "ncbi_genome": 3, "eukore_genome": 1, "eukore": 2, "eukore_busco": 1})
         self.assertEqual(summary["content"]["BUSCO"], {"species": 1, "same_assembly": 1})
         self.assertEqual(summary["panels"]["mock communities"]["genome"], 1)  # the yeast
         for name in ("breadth_ranks.tsv", "content.tsv", "panels.tsv"):
             self.assertTrue(os.path.isfile(os.path.join(out, name)), name)
         md = benchmarks.summary_md(summary, "Eukore_x")
-        self.assertIn("| genera with a genome; with any record | 1 of NCBI's 3 with a genome (7 named); 2 |", md)
-        self.assertIn("| phyla with a genome; with any record |", md)
+        self.assertIn("| genera with a genome; with a BUSCO gene; with any record | 1 of NCBI's 3 with a genome "
+                      "(7 named); 1; 2 |", md)
+        self.assertIn("| phyla with a genome; with a BUSCO gene; with any record |", md)
         self.assertIn("BUSCO 1 (1)", md)
         self.assertIn("| mock communities: entries with a genome | 1 of ", md)
         if importlib.util.find_spec("matplotlib") is None:

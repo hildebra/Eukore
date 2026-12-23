@@ -2331,7 +2331,8 @@ def reference_screen_apart(opts, src_dir, ncbi):
 
 def databases_of(src_dir, ncbi, references, inside=None):
     """{name: NCBI species} of the other references the build read, for overlap.tsv: PR2, EUKARYOME's long reads and
-    KSGP (labels.references, by their species names) and ROD (by its taxids)."""
+    KSGP (labels.references, by their species names) and ROD (by its taxids); benchmarks.paper adds the species of
+    EUKARYOME's SSU set."""
     out = benchmarks.reference_species(references, ncbi, inside)
     rod = sources.ready(src_dir, "ROD")
     if rod:

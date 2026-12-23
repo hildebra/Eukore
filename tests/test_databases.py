@@ -73,7 +73,7 @@ class DatabasesTest(unittest.TestCase):
         # by published reads alone
         cls.species = {"4932": species_row(YEAST, pr2_match="species", unite_match="synonym"),
                        "27291": species_row(PARADOXUS, eukaryome_match="genus"),
-                       "28985": species_row()}
+                       "28985": species_row(), "5476": species_row(rrna_records="0", loci="0")}  # no record of it
         cls.package = os.path.join(tmp, "Eukore_x")
         os.makedirs(os.path.join(cls.package, "rrna"))
         os.makedirs(os.path.join(cls.package, "organelle"))
@@ -97,7 +97,7 @@ class DatabasesTest(unittest.TestCase):
             json.dump({"version": "x", "eukore": "0.2.4", "inputs": {
                 "odb": {"lineage": "eukaryota_odb12", "date": "2026-05-22"}, "sources": {"ROD": "v1.2"},
                 "references": {"PR2": {"version": "5.1.1"}, "MIDORI2": {"version": "GB273", "screen": {
-                    "records": 120, "screened": 100, "flagged": 7, "misnamed": 3, "chimera": 1, "other_gene": 1,
+                    "records": 120, "screened": 100, "flagged": 20, "misnamed": 3, "chimera": 1, "other_gene": 1,
                     "weak": 2}}}}}, fh)
         cls.out = os.path.join(tmp, "results")
         os.makedirs(cls.out)
@@ -122,6 +122,14 @@ class DatabasesTest(unittest.TestCase):
                           rows[("all", everywhere)]["n"]), ("t", "f", 4))
         self.assertIn(("Metazoa", "Other"), rows)  # Ascaris, which Eukore does not hold: by NCBI's lineage
         self.assertEqual(rows[("Fungi", "PR2")]["species"], 1)
+        # EUKARYOME's species: its long reads' of the build's table and those species.tsv says it names (its SSU
+        # set's), a genus' match none
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "database_species.tsv"), "w") as fh:
+                fh.write("database\tspecies_taxid\nEUKARYOME\t5476\n")
+            species = dict(self.species, **{"4932": species_row(YEAST, eukaryome_match="species"),
+                                            "28985": species_row(eukaryome_match="synonym")})
+            self.assertEqual(databases.species_sets(tmp, species, {}, self.ncbi)["EUKARYOME"], {5476, 4932, 28985})
 
     def test_species_a_genome_is_the_first_sequence_for(self):
         sets = databases.species_sets(self.out, self.species, self.theirs, self.ncbi)
@@ -149,6 +157,17 @@ class DatabasesTest(unittest.TestCase):
         self.assertEqual(databases.verdict_of([(0.99, "y"), (1.0, "p")], taxa, 4932), ("agree", 0.99, (1.0, 27291)))
         self.assertEqual(databases.verdict_of([(0.90, "y"), (0.99, "p")], taxa, 4932)[0], "disagree")
         self.assertEqual(databases.verdict_of([(0.99, "p")], taxa, 4932), ("disagree", None, (0.99, 27291)))
+        # the hits it was given all other species', the list full: its own species' may be as near (since 2026-12-23)
+        self.assertEqual(databases.verdict_of([(0.99, "p")], taxa, 4932, True), ("undecided", None, (0.99, 27291)))
+        self.assertEqual(databases.verdict_of([(0.90, "y"), (0.99, "p")], taxa, 4932, True)[0], "disagree")
+        self.assertEqual(databases.verdict_of([(0.99, "y"), (1.0, "p")], taxa, 4932, True)[0], "agree")
+        paf = os.path.join(self.tmp.name, "full.paf")
+        with open(paf, "w") as fh:
+            for q, secondary in (("a", databases.MAX_HITS), ("b", databases.MAX_HITS - 1)):
+                for i in range(secondary + 1):
+                    fh.write(f"{q}\t100\t0\t100\t+\tt{i}\t100\t0\t100\t99\t100\t0\ttp:A:{'S' if i else 'P'}\n")
+        self.assertEqual([(q, len(hits), full) for q, hits, full in databases.paf_hits(paf)],
+                         [("a", databases.MAX_HITS + 1, True), ("b", databases.MAX_HITS, False)])
         self.assertEqual(databases.verdict_of([(0.90, "y"), (0.95, "p")], taxa, 4932)[0], "unlike")  # no one's gene
         self.assertEqual(databases.verdict_of([(0.96, "y"), (0.975, "p")], taxa, 4932)[0], "unlike")  # no margin
         self.assertEqual(databases.verdict_of([(0.80, "p")], taxa, 4932)[0], "unlike")  # aligned to others alone

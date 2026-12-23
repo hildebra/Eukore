@@ -97,9 +97,9 @@ folder's conda directories, and nothing needs activating: the scripts put `BENCH
 | `downloads/metaphlan/` | MetaPhlAn 4's database archive, its MD5 (checked) and marker info; the server's `mpa_latest` (2026-11: `mpa_vJan26_CHOCOPhlAnSGB_202605`) unless `--mpa_version` | 6 GB | the bioBakery server |
 | `downloads/eukdetect2/` | EukDetect2's database v1.1: `eukdb.fasta` and `busco_taxid_genome_link.txt` alone, MD5s checked. The rest of its 7 GB is bowtie2 indexes, which the comparison does not use | 2 GB | Zenodo record 23479662 |
 | `downloads/eukaryota_odb12/` | BUSCO's dataset, for the tree's profiles (`hmms/`): the build's own linked (`--odb SOURCES/eukaryota_odb12`: the package's version), else BUSCO's newest downloaded | 60 MB; nothing where linked | BUSCO's server |
-| `read_background/` | The read benchmark's 7 bacteria, an archaeon and human chromosome 21 ([`read_background.tsv`](read_background.tsv)) | 40 MB | NCBI |
+| `read_background/` | The read benchmark's 7 bacteria, an archaeon and human chromosome 21 ([`read_background.tsv`](read_background.tsv)); one that NCBI refuses fails the step, once the others are there (since 2026-12-23) | 40 MB | NCBI |
 | `read_genomes/` | The read benchmark's test genomes (`tests.tsv`): up to `--read_genomes` (default 3) per supergroup, those with the most congeners in the package first, of the genome and draft tiers only (a poor or contaminated genome has no copy in the package; since 2026-11-18). Linked from `--genomes` (the build's folder) where they are there, else downloaded | Depends on the genomes chosen (a vertebrate's is ~1 GB); nothing where linked | NCBI |
-| `compare/` | The other references made comparable (`eukore_bench/references.py`): `<name>.fna.gz` and `<name>_taxids.tsv` (PR2, MetaPhlAn 4's eukaryote markers, SILVA's eukaryote 18S as DNA, UNITE's ITS: each record's species where NCBI names it, else its genus), and `references.tsv` listing every reference with its FASTA and record-to-taxid table. EukDetect2's pair is used as it is | Smaller than the downloads | |
+| `compare/` | The other references made comparable (`eukore_bench/references.py`): `<name>.fna.gz` and `<name>_taxids.tsv` (PR2, MetaPhlAn 4's eukaryote markers, SILVA's eukaryote 18S as DNA, UNITE's ITS: each record's species where NCBI names it, else its genus), `<name>_source.tsv` (the download it was made of: a newer one is converted again; since 2026-12-23), and `references.tsv` listing every reference with its FASTA and record-to-taxid table. EukDetect2's pair is used as it is | Smaller than the downloads | |
 
 `--only taxdump,pr2,silva,unite,metaphlan,eukdetect2,odb,background,tests,convert` runs some of the steps. Every
 reference of `compare/references.tsv` is compared as a collection and in the read benchmark; SILVA and UNITE (since
@@ -111,7 +111,7 @@ reference of `compare/references.tsv` is compared as a collection and in the rea
 - **`breadth.tsv`**: the build's counts per supergroup (NCBI's species with an assembly, Eukore's), with the first
   other reference's columns. The order is EukDetect2, MetaPhlAn 4, PR2, SILVA, UNITE: the first that is there.
 - **`overlap.tsv`**: the build's rows (PR2's names, EUKARYOME, KSGP, ROD, BUSCO's dataset) and one per other reference,
-  each against every Eukore species (genome or rRNA), per supergroup.
+  each against every Eukore species with a record, per supergroup.
 - **`breadth_ranks.tsv`, `content.tsv`, `panels.tsv`**: the package as a resource (`eukore_bench/resource.py`; below).
 - **`databases.tsv`, `upset.tsv`, `novel.tsv`, `agreement.tsv`, `agreement_records.tsv`**: the package beside the
   other databases (`eukore_bench/databases.py`; below).
@@ -120,7 +120,8 @@ reference of `compare/references.tsv` is compared as a collection and in the rea
   genome and reference its 50 records with most reads placed `in` (their best hit), what each is (`busco:<locus>`,
   `rrna:<kind>`, or `-` for another reference's) and the reads' mean identity.
 - **`missing.tsv`** (since 2026-11-18, with `upset.tsv`): the species each other database holds that Eukore holds no
-  record of, named (`overlap.tsv`'s `database_only`, which counts them).
+  record of, named (`overlap.tsv`'s `database_only`, which counts them; a row a database and species, so a species two
+  databases hold is in two rows).
 - **`summary.json`, `summary.md`**: the package's headline figures with these added.
 
 ### The package as a resource
@@ -133,7 +134,13 @@ Eukore is a database: a paper describes it by what it holds, before any use of i
     hybrid); a higher taxon where it holds such a species. It needs NCBI's whole taxonomy (`-` without it).
   - `ncbi_genome`: the taxa NCBI holds a genome of (the package's `benchmarks/selection_taxa.tsv`; `-` for a package
     built before 2026-11-12).
-  - `eukore_genome`, `eukore`: Eukore's, with a genome and with any record.
+  - `eukore_genome`, `eukore`: Eukore's, with a genome read and with any record (a BUSCO gene or marker locus called,
+    an rRNA record or an organelle gene).
+  - `eukore_busco` (since 2026-12-23): Eukore's with a BUSCO gene or marker locus called. A genome read is no gene
+    held: a dropped genome's copies are left out, and of the 2026-11-17 build's 33,460 genomes 30,609 have one.
+
+  A species without any record counts in none of Eukore's columns (since 2026-12-23: 235 of that build's `species.tsv`,
+  counted until then).
 
   A taxon above the species counts in every group one of its species is of (Chordata in Vertebrata and Metazoa), once
   in `all`. NCBI's named species stand for the known diversity: the species described but never sequenced (Catalogue
@@ -143,7 +150,8 @@ Eukore is a database: a paper describes it by what it holds, before any use of i
   `18S`, `ITS` (ITS1, 5.8S and ITS2 on one record), `28S`, `operon` (a record of kind `rDNA`), `mitochondrion`,
   `plastid`, and three combinations (`BUSCO + 18S`, `BUSCO + operon`, `BUSCO + operon + organelle`). The
   `same_assembly` counts are the species whose genes and barcodes are linked through one assembly; a RefSeq organelle
-  genome or a published read of the species is another source.
+  genome or a published read of the species is another source. An rRNA record or organelle gene of confidence `low`
+  (another organism's, mostly) counts for no species (since 2026-12-23; here and in `novel.tsv`).
 - **`panels.tsv`**: the organisms of named lists ([`panels.tsv`](panels.tsv) here: WHO's fungal priority pathogens,
   a selection of human parasites, model organisms, the mock communities' eukaryotes; edit it, or give another with
   `--panels`). Each entry is found in NCBI's taxonomy by its name or a synonym (or the taxid the list gives), and the
@@ -165,21 +173,24 @@ The other databases are compared as collections of records, not as tools (since 
 - **`upset.tsv`**: the species by the databases that hold them. Per group (and `all`) and combination of databases
   (`databases`: their names joined by ` + `; `n` of them; `eukore` `t` where Eukore is one), the species exactly
   those hold. The sets are the build's (`benchmarks/database_species.tsv` of the package, since 2026-11-12: PR2,
-  EUKARYOME's long reads, KSGP, SILVA, UNITE, MIDORI2, ROD, BUSCO's dataset) and the other references of `BENCH`. A
-  package built before has the other references alone.
+  EUKARYOME, KSGP, SILVA, UNITE, MIDORI2, ROD, BUSCO's dataset) and the other references of `BENCH`. A package built
+  before has the other references alone. EUKARYOME's species are those of its long reads and of its SSU set
+  (`species.tsv`'s `eukaryome_match` by name or synonym; since 2026-12-23: until then its long reads' alone).
 - **`novel.tsv`**: the species a genome is the first sequence of a marker for. Per group and marker (`18S`, `ITS`,
   `operon`, `mitochondrial genes`): the species holding it from their genome's own assembly (`genome`), those of them
   a reference of that marker names (`named`), and the rest (`new`). `references` lists the references asked: PR2,
   SILVA, KSGP and EUKARYOME for the 18S; UNITE and EUKARYOME for the ITS; ROD and EUKARYOME for the operon; MIDORI2
   for the mitochondrial genes; each only where the build read it. A species is named by its name, a synonym or its
   taxid (`species.tsv`'s `<reference>_match`), so `new` is an upper bound: a reference may hold the species under
-  another name. EUKARYOME's species are its long reads' alone.
+  another name.
 - **`agreement.tsv`**: where Eukore and another database hold the same species' marker, whether the sequences agree.
   One row per database and marker: its `records` compared, those that `agree`, `disagree` (another species' gene),
   are `unlike` and `undecided`; the `species` compared, those with a record that agrees (`species_agree`) and those
   with none that agrees and one that disagrees or is unlike (`species_differ`); `how`. Three sources:
   - EUKARYOME's and ROD's reads: the build's own-species check against the genomes' records (`rrna/records.tsv`).
-  - MIDORI2's records: the build's reference screen (the manifest's counts; `reference_screen.tsv` lists them).
+  - MIDORI2's records: the build's reference screen (the manifest's counts; `reference_screen.tsv` lists them): those
+    it found misnamed, chimeric or another gene's disagree, those it had weak evidence against are undecided, all
+    others agree (since 2026-12-23: until then every flagged one, of a stop or an odd length too, did not agree).
   - The rRNA references of `BENCH`, one row each: PR2's and SILVA's 18S, UNITE's ITS (SILVA and UNITE since
     2026-11-17). Their records of the species Eukore holds a genome's marker of, aligned to the genomes' own by
     minimap2 (`-x asm20`; an alignment counts where it covers 80% of the record or of Eukore's): the 18S (an 18S
@@ -187,7 +198,9 @@ The other databases are compared as collections of records, not as tools (since 
     between; 300 bases at least: UNITE's records are ITSx's ITS1-5.8S-ITS2). A record 97% or more alike to its
     species' own genome agrees (UNITE's species hypotheses are clustered at 97% to 99%; an ITS that varies within a
     species more is unlike, not wrong). One as alike to another species' genome, and nearer to it by 2 points,
-    disagrees. The other aligned ones are unlike.
+    disagrees. The other aligned ones are unlike. minimap2 gives 50 hits of a record at most: where they are all
+    other species' and its own species' genome is not among them, it is undecided, as its own may be as alike (since
+    2026-12-23: until then it disagreed or was unlike).
 - **`agreement_records.tsv`**: those references' records that disagree or are unlike, each with its identity to its
   own species' genome, the nearest other species and the rank the two share. A disagreement does not say which side is
   wrong: the reference's record may be misnamed, or the genome may be another organism's (a contaminant's rDNA, a
@@ -211,7 +224,8 @@ Headline numbers of the package's own checks (since 2026-11-12; `eukore_bench/ch
 - **`rdna_published.tsv`**: the genomes' rDNA copies by read depth (`genomes.tsv`'s `rdna_copies_reads`, where
   `tools/rdna_depth.py` measured them) beside published numbers ([`rdna_published.tsv`](rdna_published.tsv) here:
   the five species of docs/read_depth.md's trial; add others with their source), and whether they lie `within` the
-  published range.
+  published range (`-` where no published range is given: *C. elegans* and *Drosophila*, until one with its source
+  is added).
 - **The excluded genomes** are the package's own `benchmarks/selection_taxa.tsv` (since 2026-11-12): every NCBI taxon
   with an assembly, what became of it, NCBI's assemblies of it and the flags that excluded them. It is copied into
   `RESULTS` with the package's other tables.
@@ -321,8 +335,9 @@ ancestor. No profiler is involved: the benchmark measures the reference. Each re
 - `novel`: its whole order left out.
 
 The 2026-11-17 build's benchmark kept every record: its 2,031 bacterial and archaeal reads per million placed in a
-eukaryote phylum were all on rRNA records the package itself flags `ssu_prokaryote` and `low` (73 records of 61
-genomes and one EUKARYOME read). Eukore's references now leave the `low` records out, as a user of the package would.
+eukaryote phylum were nearly all (441 of 452) on rRNA records the package itself flags `ssu_prokaryote` and `low` (73
+records: 72 of 61 genomes, one EUKARYOME read), the other 11 on BUSCO copies. Eukore's references now leave the `low`
+records out, as a user of the package would.
 
 The background is scored in two parts (since 2026-11-18). The bacterial and archaeal genomes' reads are wrong
 wherever a reference places them: `summary.json` gives them per million (`background_per_million`, and
@@ -331,7 +346,9 @@ host's, right on its own lineage where the package holds it: they are reported a
 at the species and the phylum, and wrong at a phylum per million), not as background placed. (The 2026-11-17 build's
 Eukore showed 8,244 background reads per million, a figure that counted human reads placed right, and 1,841 per
 million placed in a wrong phylum, against EukDetect2's 6: bacterial reads and the host's were not told apart.) A
-novel mode is told at class and phylum, where its reads can be right. The log gives the minutes each step took, and `background_hits.tsv` says which records the wrong reads hit.
+novel mode is told at class and phylum, where its reads can be right. The log gives the minutes each step took, and
+`background_hits.tsv` says which records the wrong reads hit. A background genome that is not in `BENCH` is named in
+the log and in `summary.json`'s `left_out` (since 2026-12-23).
 
 Detection (`detection.tsv`): each test genome is a sample of 1,000, 5,000 and 20,000 of its reads, with as many
 bacterial reads. A taxon is detected with 3 reads or more and 1% or more of the reads placed at its rank. The F1 per

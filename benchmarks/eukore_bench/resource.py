@@ -2,7 +2,8 @@
 from a finished package and NCBI's whole taxonomy (compare.py runs them; benchmarks/README.md):
 
 - breadth_ranks.tsv: per group and rank (species .. phylum) NCBI's named taxa, those NCBI holds a genome of (the
-  build's selection_taxa.tsv), and Eukore's (with a genome; with any record): the breadth above the species;
+  build's selection_taxa.tsv), and Eukore's (with a genome; with any record; with a BUSCO gene of its genome): the
+  breadth above the species;
 - content.tsv: per group and marker kind (BUSCO genes, 18S, ITS, 28S, a whole operon, mitochondrial and plastid genes,
   and their combinations) the species holding it, and those holding it from their genome's own assembly: the markers
   of one species that are linked through one assembly;
@@ -26,7 +27,8 @@ from eukore.genomes import HYBRID
 
 RANKS = ("species", "genus", "family", "order", "class", "phylum")
 ABOVE = RANKS[1:]
-RANK_COLUMNS = ("supergroup", "rank", "ncbi_named", "ncbi_genome", "eukore_genome", "eukore")
+RANK_COLUMNS = ("supergroup", "rank", "ncbi_named", "ncbi_genome", "eukore_genome", "eukore", "eukore_busco")
+RECORDS = ("loci", "rrna_records", "organelle_genes")  # species.tsv's counts of what Eukore holds of a species
 # selection_taxa.tsv's fates that are no species NCBI holds a genome of
 NO_SPECIES = ("not a species", "placeholder", "hybrid", "not in the taxdump")
 EUKARYOTA = 2759
@@ -83,6 +85,12 @@ def named_species(ncbi, taxid):
     return labels.is_species_name(name) and not ncbi.is_placeholder(taxid) and not HYBRID.search(name)
 
 
+def any_record(r):
+    """Whether Eukore holds a record of a species (its row of species.tsv). A genome read that gave none is no species
+    held (since 2026-12-23: of the 2026-11 build's 33,460 species with a genome 235)."""
+    return any(benchmarks.count_of(r.get(k)) > 0 for k in RECORDS)
+
+
 def is_bundle(package):
     """Whether package is a build's evaluation bundle (release.is_bundle): its manifest, none of its copy and record
     tables."""
@@ -100,8 +108,9 @@ def unknown_species(species, ncbi):
 def rank_rows(species, taxa, ncbi, lineages, whole=True):
     """breadth_ranks.tsv's rows. species: species.tsv's rows by taxid; taxa: selection_taxa.tsv's rows (none: a
     package before 2026-11-12, `ncbi_genome` "-"); whole: ncbi is NCBI's whole taxonomy (else `ncbi_named` "-": a
-    package's own taxonomy holds its own lineages alone). A taxon above the species counts in every group one of its
-    species is of (Chordata: Vertebrata and Metazoa), once in `all`."""
+    package's own taxonomy holds its own lineages alone). Eukore's species are those it holds a record of (any_record);
+    `eukore_busco` (since 2026-12-23): those with a BUSCO gene or marker locus called. A taxon above the species counts
+    in every group one of its species is of (Chordata: Vertebrata and Metazoa), once in `all`."""
     held = {k: collections.defaultdict(set) for k in RANK_COLUMNS[2:]}
 
     def add(kind, group, taxid, is_species):
@@ -123,6 +132,8 @@ def rank_rows(species, taxa, ncbi, lineages, whole=True):
         if r["fate"] not in NO_SPECIES:
             add("ncbi_genome", r["supergroup"], ncbi.merged.get(int(r["taxid"]), int(r["taxid"])), True)
     for taxid, r in species.items():
+        if not any_record(r):
+            continue
         t = ncbi.merged.get(int(taxid), int(taxid))
         # a published read labelled by its genus: no species. A taxid the taxonomy given does not hold (unknown_species:
         # one older than the build's) is the package's species all the same, its taxa above it not counted
@@ -130,6 +141,8 @@ def rank_rows(species, taxa, ncbi, lineages, whole=True):
         add("eukore", r["supergroup"], t, is_species)
         if r["representative"] != "-":
             add("eukore_genome", r["supergroup"], t, is_species)
+        if benchmarks.count_of(r.get("loci")) > 0:
+            add("eukore_busco", r["supergroup"], t, is_species)
     names = {g for kind in held.values() for g, _r in kind} - {"all"}
     rows = []
     for g in sorted(names) + ["all"]:
@@ -138,13 +151,15 @@ def rank_rows(species, taxa, ncbi, lineages, whole=True):
                              ncbi_named=len(held["ncbi_named"][(g, rank)]) if whole else "-",
                              ncbi_genome=len(held["ncbi_genome"][(g, rank)]) if taxa else "-",
                              eukore_genome=len(held["eukore_genome"][(g, rank)]),
-                             eukore=len(held["eukore"][(g, rank)])))
+                             eukore=len(held["eukore"][(g, rank)]),
+                             eukore_busco=len(held["eukore_busco"][(g, rank)])))
     return rows
 
 
 def markers_held(folder, species):
     """{marker kind: (the species holding it from any source, those holding it from their genome's own assembly)}
-    (taxids as species.tsv writes them): content_rows' sets, MARKERS', `organelle` and the COMBINATIONS'."""
+    (taxids as species.tsv writes them): content_rows' sets, MARKERS', `organelle` and the COMBINATIONS'. A record of
+    confidence low (a contaminant's, a prokaryote's) is no species' marker (since 2026-12-23)."""
     rep = {t: r["representative"] for t, r in species.items()}
     held = collections.defaultdict(lambda: [set(), set()])  # marker -> (species: any source, their own assembly)
 
@@ -158,7 +173,7 @@ def markers_held(folder, species):
             add("BUSCO", t, True)
     for r in benchmarks.rows_of(os.path.join(folder, "rrna", "records.tsv")):
         t = r["species_taxid"]
-        if t not in species:
+        if t not in species or r.get("confidence") == "low":
             continue
         same = rep[t] != "-" and r.get("accession") == rep[t]
         regions = {name for name, _a, _b in rrna.parse_regions(r["regions"]) or ()}
@@ -171,7 +186,7 @@ def markers_held(folder, species):
             add("operon", t, same)
     for r in benchmarks.rows_of(os.path.join(folder, "organelle", "genes.tsv")):
         t = r["species_taxid"]
-        if t in species and r["organelle"] in ("mitochondrion", "plastid"):
+        if t in species and r["organelle"] in ("mitochondrion", "plastid") and r.get("confidence") != "low":
             same = rep[t] != "-" and r.get("accession") == rep[t]
             add(r["organelle"], t, same)
             add("organelle", t, same)
@@ -253,7 +268,7 @@ def panel_rows(entries, species, taxa, ncbi, lineages):
     wanted = {ncbi.merged.get(t, t) for _p, name, t, _n in entries for t in [t or found.get(name)] if t}
     under = collections.defaultdict(list)  # a list's taxon -> the package's rows of it
     for taxid, r in species.items():
-        for t in ncbi.ancestors(ncbi.merged.get(int(taxid), int(taxid))):
+        for t in ncbi.ancestors(ncbi.merged.get(int(taxid), int(taxid))) if any_record(r) else ():
             if t in wanted:
                 under[t].append(r)
     with_genome = collections.Counter()
@@ -338,7 +353,7 @@ def run(package, out, ncbi, species, summary, whole=True, panels=PANELS, log=pri
             log(f"WARNING: the lists' names NCBI's taxonomy does not hold (benchmarks/panels.tsv: give their taxid): "
                 f"{', '.join(missing)}")
     log("resource: " + ", ".join(
-        f"{rank} {v['eukore_genome']:,} of {v['ncbi_genome']} with a genome in NCBI"
+        f"{rank} {v['eukore_busco']:,} with a BUSCO gene of {v['ncbi_genome']} with a genome in NCBI"
         for rank, v in summary["breadth_ranks"].items() if rank in ("species", "genus", "family")))
     return summary
 

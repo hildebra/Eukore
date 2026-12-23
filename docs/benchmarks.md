@@ -170,7 +170,8 @@ Each genome's run (its BUSCO calls, windows, tiara, rRNA) in seconds against its
 
 Per primer pair of `data/primer_pairs.tsv` and group, the species with a record the pair runs on and those with one
 it amplifies (`rrna/amplicons.tsv`, `organelle/amplicons.tsv`; the rule in [methods.md](methods.md)). `summary.json`'s
-`primers`: each pair's share over all species.
+`primers`: each pair's share over all species. The figure draws `share_of_sites` (below; since 2026-12-23, `share`
+until then).
 
 Since 2026-11-17 also `with_sites`, the species whose record holds both primers' sites (each primer's best place
 within a third of its length in mismatches: `primers.SITE_SHARE`), and `share_of_sites`, those amplified of them. A
@@ -186,7 +187,7 @@ the share resolved (every assembly of the species nearer to each other than to a
 
 ## The figures here
 
-The figures above are those of the build of 2026-11-17, drawn that day from its evaluation bundle (`Eukore_2026.11`:
+The figures above are those of the build of 2026-11-17, drawn from its evaluation bundle (`Eukore_2026.11`:
 Eukore 0.2.7, format 7; 33,460 genomes, 328,262 species; `python3 -m eukore_bench.figures PACKAGE`). That build is no
 release: it was built without tiara, VEuPathDB's annotations and KSGP 5.2, and it predates the changes its evaluation
 led to (a copy's first 5,000 bases compared across species, the primer pairs counted on the records that hold their
@@ -194,6 +195,20 @@ sites, a reference's names counted on the species that hold its marker). A relea
 `benchmarks/`, and `benchmarks/eukore-figures.sh` draws its figures. Until 2026-11-17 the figures here were those of
 the first full build (2026-11-14: Eukore 0.2.4, format 6; 33,664 genomes, 47,479 species), until 2026-11-15 a
 seven-clade trial's (33 genomes).
+
+**Counted again on 2026-12-23.** An audit of the benchmarks' code found counts that were wrong. Those that the bundle's
+tables allow are corrected here, in the README and on the website, their figures drawn again:
+- a genome whose copies the package leaves out (tiers poor, partial and contaminated: 2,811) no longer counts as one
+  that misses its genes, against OrthoDB, the annotations and UniProt, nor in the completeness figures;
+- a species counts as held where Eukore holds a record of it: 328,027 of `species.tsv`'s 328,262 (of 235 the genome
+  read gave none that was kept);
+- EUKARYOME's species are those of its long reads and of its SSU set (59,144; until then the long reads' 14,869);
+- MIDORI2's records that the screen's second pass cleared agree;
+- the figures of the names, the primers and the resolution draw what their tables say (names by taxid; the records that
+  hold a pair's sites; the BUSCOs alone among the BUSCOs).
+
+What needs the package itself or the references' files stays as it was counted, with a note beside it; the next build's
+numbers replace it.
 
 What the build shows:
 - **Completeness** follows BUSCO's dataset: a median of 98.4% of the 129 BUSCOs per genome (the genomes whose
@@ -203,35 +218,37 @@ What the build shows:
   query proteins (lost or far diverged genes), not the assemblies. Against the BUSCOs each clade's best genomes
   hold (`complete_expected`) the medians are 77.4%, 88.8% and 73.0%. 2,251 genomes are of tier poor, 260 partial and
   300 contaminated: their copies are left out.
-- **OrthoDB**: of the 88,053 BUSCOs OrthoDB annotates in 837 of the build's species, Eukore called 98.8%, 91.9% of
+- **OrthoDB**: of the 87,652 BUSCOs OrthoDB annotates in 831 of the build's species, Eukore called 99.2%, 91.9% of
   them OrthoDB's own gene model.
-- **OrthoDB, own proteins left out** (the held-out calls): 99.0% called, 82.8% of them concordant, 99.6% on the same
+- **OrthoDB, own proteins left out** (the held-out calls): 99.1% called, 82.8% of them concordant, 99.6% on the same
   gene. With whole clades left out, the gene model holds while the nearest dataset species kept shares the class
-  (81-87% concordant) and falls beyond it (phylum 62%, none 34%): what is lost is the exon ends, not the gene. The
-  held-out figures are the ones to quote.
-- **Annotation**: laid on 8,378 genomes' own annotation, 92.3% of the calls' introns are exact; coding bases' recall
+  (81-87% concordant) and falls beyond it (phylum 63%, none 34%): what is lost is the exon ends, not the gene (97% and
+  88% on the same gene). The held-out figures are the ones to quote.
+- **Annotation**: laid on 8,225 genomes' own annotation, 92.4% of the calls' introns are exact; coding bases' recall
   94.5%, precision 96.7%.
 - **Resolution**: 62.4% of the BUSCO copies are under 99% identical to their nearest congener, against 30.6% of the
   species' 18S: among congeners the BUSCOs tell species apart where the 18S cannot. Of the other markers (measured
-  since format 7): COX1 84.6%, ITS 77.6%, the 28S' D1-D2 43.4%, matK 12.1%, rbcL 6.1%.
+  since format 7): COX1 84.6%, ITS 77.6%, the 28S' D1-D2 43.4%, matK 12.1%, rbcL 6.1%. (The ITS' and D1-D2's counts
+  take a published read labelled above the genus for a species of its own; corrected in the code since 2026-12-23, the
+  next build's numbers replace these.)
 
 | benchmark | figure |
 |---|---|
 | package | Eukore_2026.11, 33,460 species' genomes, 129 BUSCOs |
 | species; with a genome; with rRNA records alone; with organelle genes alone | 328,262; 33,460; 50,667; 244,135 |
 | median complete BUSCOs per genome | 98.4% (77.6% of genomes at 90% or more) |
-| BUSCOs OrthoDB has a gene model of, called | 98.8% of 88,053 (837 species) |
+| BUSCOs OrthoDB has a gene model of, called | 99.2% of 87,652 (831 species) |
 | of those called, OrthoDB's gene model (5-mers ≥ 90% both ways) | 91.9% |
-| the same, called without the species' own proteins | 99.0% called, 82.8% of them OrthoDB's gene model (837 species) |
-| of those also called with its own proteins, on the same gene | 99.6% of 86,857, 89.7% of them sharing 90% of the span; 517 called by the rescue pass |
-| calls laid on their genome's annotation (8,378 genomes): introns exact; coding bases' recall, precision | 92.3%; 94.5%, 96.7% |
+| the same, called without the species' own proteins | 99.1% called, 82.8% of them OrthoDB's gene model (831 species) |
+| of those also called with its own proteins, on the same gene | 99.6% of 86,857, 89.7% of them sharing 90% of the span; 505 called by the rescue pass |
+| calls laid on their genome's annotation (8,225 genomes): introns exact; coding bases' recall, precision | 92.4%; 94.5%, 96.7% |
 | BUSCO copies under 99% identical to any other species | 72.1% of 3,842,912 |
 | BUSCO copies under 99% identical to their nearest congener | 62.4% of 2,440,007 |
 | 18S copies under 99% identical to any other species | 39.8% of 73,479 |
 | 18S copies under 99% identical to their nearest congener | 30.6% of 45,999 |
 | COX1 copies under 99% identical to their nearest congener | 84.6% of 171,050 |
 | rRNA records; operons with a whole 28S | 5,102,572; 95.1% of 2,645,832 |
-| species named in EUKARYOME by name or synonym | 18.6% of all, 73.3% of the 79,581 with an rRNA record |
+| species named in EUKARYOME by name or synonym | 18.0% of all, 73.3% of the 79,581 with an rRNA record |
 | species named in KSGP by name or synonym | 17.4% of all, 71.6% of those with an rRNA record |
 | species named in PR2 by name or synonym | 11.7% of all, 47.6% of those with an rRNA record |
 | genome run (BUSCOs, rRNA), median | 1.1 min, 3 min per Gb of genome |
@@ -244,20 +261,28 @@ comparisons and the read benchmark: [benchmarks/figures/summary.md](benchmarks/f
 The benchmark step (`eukore.sh benchmark`: [benchmarks/README.md](../benchmarks/README.md)) ran on the same package
 with the build's own taxonomy, 10 other databases and 48 test genomes (16 supergroups, 3 each; about 3 h of the cluster's
 time, 156 min of it the tree). Its tables and figures are those of the website's Benchmarks page. What it shows:
-- **Breadth**: a genome of every genus (14,322), family (3,945), order (1,013), class (274) and phylum (73) NCBI has
-  one of; 328,262 species with any record, against MIDORI2's 295,550, UNITE's and KSGP's 58,000, PR2's 39,265.
-- **New to the other databases**: 15,384 species in Eukore and in none of the 10 others; 17,424 of the 27,213 species
-  with a genome's 18S in none of PR2, SILVA, KSGP and EUKARYOME; ITS 15,015 of 22,901; operons 16,231 of 22,923;
-  mitochondrial genes 4,706 of 10,581 (in no MIDORI2).
-- **What Eukore lacks** (`missing.tsv`, 53,448 species): UNITE's 36,415 (20,065 plants', 15,929 fungi's ITS, species
-  with no genome and none in EUKARYOME), MIDORI2's 14,590 (6,955 other animals', 4,010 vertebrates', 2,448 plants'),
-  PR2's 841, KSGP's 771, SILVA's 650, EUKARYOME's 119 (prokaryote names among them: *Bacillus cereus*,
+- **Breadth**: a genome read of every genus (14,322), family (3,945), order (1,013), class (274) and phylum (73) NCBI
+  has one of, and a BUSCO gene held of 13,229, 3,695, 960, 260 and 69 of them (30,609 of the 33,460 species: the other
+  genomes' copies are left out, or none was found). 328,027 species with any record, against MIDORI2's 295,550,
+  EUKARYOME's 59,144, UNITE's and KSGP's 58,000, PR2's 39,265.
+- **New to the other databases**: 14,600 to 14,900 species in Eukore and in none of the 10 others (the run counted
+  15,384, and `upset.png` draws, EUKARYOME by its long reads alone and as Eukore's the 235 species it holds no record
+  of; EukDetect2's and MetaPhlAn 4's lists, which the exact number needs, are not in the bundle). 17,424 of the 27,213
+  species with a genome's 18S in none of PR2, SILVA, KSGP and EUKARYOME; ITS 15,015 of 22,901; operons 16,231 of
+  22,923; mitochondrial genes 4,706 of 10,581 (in no MIDORI2). These four count records of confidence `low` too
+  (left out by the code since 2026-12-23).
+- **What Eukore lacks** (`missing.tsv`, 51,865 species): UNITE's 36,427 (20,072 plants', 15,934 fungi's ITS, species
+  with no genome and none in EUKARYOME), MIDORI2's 14,600 (6,955 other animals', 4,017 vertebrates', 2,451 plants'),
+  PR2's 843, KSGP's 772, SILVA's 650, EUKARYOME's 119 (prokaryote names among them: *Bacillus cereus*,
   *Pseudomonas fluorescens*, which Eukore leaves out by design) and EukDetect2's 62, all placeholders (*Piromyces*
   sp., "uncultured eukaryote"): every real species of EukDetect2's 6,594 is in Eukore.
 - **Records beside other databases** (the same species' marker): EUKARYOME's 553,680 records, 171,756 agree with
-  Eukore's genomes, 2,062 are another species' gene and none unlike; MIDORI2's 912,289, 870,050 agree and 4,412 are
+  Eukore's genomes, 2,062 are another species' gene and none unlike; MIDORI2's 912,289, 907,235 agree and 4,412 are
   another species'; of PR2's 38,615 18S, 31,020 agree, 3,208 are another species' and 3,063 unlike (SILVA 9,341, 1,057,
-  1,662 of 12,586; UNITE's ITS 4,571, 404, 1,971 of 7,571).
+  1,662 of 12,586; UNITE's ITS 4,571, 404, 1,971 of 7,571). Of PR2's, SILVA's and UNITE's too many are called another
+  species' or unlike: minimap2 lists 50 hits a record, and where relatives filled the list the species' own genome was
+  not in it. 2,876 of PR2's 3,208 have no hit to it (SILVA 959 of 1,057, UNITE 297 of 404), 1,131 of its 3,063 unlike
+  (550, 416); which of them had a full list the bundle does not say. The code calls those undecided since 2026-12-23.
 - **The tree**: 17,512 genomes' BUSCO proteins (50 genes): NCBI's taxa that are one branch are 82.3% of genera
   (4,253), 76.3% of families, 69.2% of orders, 72.4% of classes and 57.6% of phyla; 471 genomes sit apart from their
   taxon.
@@ -293,7 +318,8 @@ time, 156 min of it the tree). Its tables and figures are those of the website's
   <img src="benchmarks/figures/breadth_ranks.png" alt="Breadth at every rank" width="860">
 </p>
 
-The figures are the cluster's, the rest of them in the evaluation bundle `Eukore_2026.11_benchmarks_evaluation.tar.gz`.
+The figures are the cluster's (`breadth_ranks.png` drawn again on 2026-12-23), the rest of them in the evaluation
+bundle `Eukore_2026.11_benchmarks_evaluation.tar.gz`.
 
 ## The methods review's changes against the code before them (2026-11-09)
 
@@ -358,8 +384,8 @@ draws them, with `index.md` captioning each and naming its tables):
   its own lineage); `background_hits.tsv` names the records that attract them.
 - **The checks** (`flags.tsv`), **rRNA regions' and mitochondrial genes' lengths** (`rrna_regions.tsv`),
   **organelle coverage** (`organelle.tsv`), **rRNA copies per genome as assembled** (`rrna_copies.tsv`).
-- **Other databases** (`overlap.tsv`): the species of PR2, EUKARYOME's long reads, KSGP, ROD, BUSCO's OrthoDB
-  dataset, against Eukore's, per supergroup; the other references' rows are benchmarks/'s comparisons.
+- **Other databases** (`overlap.tsv`): the species of PR2, EUKARYOME, KSGP, ROD, BUSCO's OrthoDB dataset, against
+  Eukore's, per supergroup; the other references' rows are benchmarks/'s comparisons.
 
 ```bash
 bash benchmarks/eukore-figures.sh BENCH OUT/Eukore_2026.11 RESULTS --format pdf   # Figure 1 and the others

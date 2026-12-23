@@ -17,7 +17,8 @@ gzip read through, an MD5 where the source gives one):
     BENCH/read_genomes/         the read benchmark's test genomes (reads.choose of the package's genomes; linked
                                 from --genomes where there, else downloaded from NCBI), tests.tsv listing them
     BENCH/compare/              the other references made comparable (references.py): <name>.fna.gz and
-                                <name>_taxids.tsv, and references.tsv (name, FASTA, table) of all of them
+                                <name>_taxids.tsv, <name>_source.tsv (since 2026-12-23: the download they were made
+                                from), and references.tsv (name, FASTA, table) of all of them
 
     python3 -m eukore_bench.prep BENCH --package OUT/Eukore_2026.11 [--genomes DIR] [--only pr2,metaphlan,...]
 
@@ -26,6 +27,7 @@ are chosen from; the references are labelled by NCBI's whole taxonomy (taxdump()
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -90,9 +92,18 @@ def metaphlan(bench, version=None, log=print):
     with open(md5_file) as fh:
         md5 = fh.read().split()[0]
     archive = fetch(f"{MPA_URL}/{version}.tar", os.path.join(folder, f"{version}.tar"), md5, log)
+    os.utime(archive)  # the one asked for last, downloaded now or before: mpa_archive's
     info = fetch(f"{MPA_URL}/{version}_marker_info.txt.bz2", os.path.join(folder, f"{version}_marker_info.txt.bz2"),
                  log=log)
     return archive, info
+
+
+def mpa_archive(bench):
+    """BENCH's MetaPhlAn archive, of several the one asked for last (since 2026-12-23; until then the last by name:
+    mpa_vJun23 before mpa_vJan26), or None."""
+    folder = os.path.join(bench, "downloads", "metaphlan")
+    tars = [os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".tar")] if os.path.isdir(folder) else []
+    return max(tars, key=os.path.getmtime, default=None)
 
 
 def label_file(bench, kind, sources_dir=None, log=print):
@@ -171,24 +182,44 @@ def test_genomes(bench, package, genomes=None, per_group=reads.PER_GROUP, log=pr
     return kept
 
 
+def made_from(bench, name):
+    """The download BENCH/compare's <name> was made from, "<file name><TAB><bytes>" (its <name>_source.tsv), or None:
+    not made, not to its end, or before 2026-12-23."""
+    try:
+        with open(os.path.join(bench, "compare", f"{name}_source.tsv")) as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
 def convert(bench, taxdump, log=print):
-    """The downloads made comparable into BENCH/compare (references.py), references.tsv listing every one there."""
+    """The downloads made comparable into BENCH/compare (references.py), references.tsv listing every one there. One
+    made from another download than BENCH's present one, or not to its end, is made again (since 2026-12-23)."""
     out = os.path.join(bench, "compare")
     os.makedirs(out, exist_ok=True)
     down = os.path.join(bench, "downloads")
+
+    def make(name, path, *options):
+        source = f"{os.path.basename(path)}\t{os.path.getsize(path)}"
+        kept = os.path.join(out, f"{name}_source.tsv")
+        if made_from(bench, name) == source:
+            return
+        with contextlib.suppress(OSError):
+            os.remove(kept)
+        references.main([*options, "--name", name, "--out", out])
+        with open(kept, "w", newline="\n") as fh:  # last: what says that the two files are whole
+            fh.write(source + "\n")
     pr2_fasta = os.path.join(down, "pr2", os.path.basename(PR2_URL.format(v=PR2_VERSION)))
-    if os.path.isfile(pr2_fasta) and not os.path.isfile(os.path.join(out, "PR2.fna.gz")):
-        references.main(["pr2", "--fasta", pr2_fasta, "--taxdump", taxdump, "--out", out])
-    mpa = os.path.join(down, "metaphlan")
-    tars = sorted(n for n in os.listdir(mpa) if n.endswith(".tar")) if os.path.isdir(mpa) else []
-    if tars and not os.path.isfile(os.path.join(out, "MetaPhlAn4.fna.gz")):
-        version = tars[-1][:-len(".tar")]
-        references.main(["metaphlan", "--archive", os.path.join(mpa, tars[-1]), "--marker_info",
-                         os.path.join(mpa, f"{version}_marker_info.txt.bz2"), "--out", out])
+    if os.path.isfile(pr2_fasta):
+        make("PR2", pr2_fasta, "pr2", "--fasta", pr2_fasta, "--taxdump", taxdump)
+    mpa = mpa_archive(bench)
+    if mpa:
+        make("MetaPhlAn4", mpa, "metaphlan", "--archive", mpa, "--marker_info",
+             f"{mpa[:-len('.tar')]}_marker_info.txt.bz2")
     for kind, name in (("silva", "SILVA"), ("unite", "UNITE")):  # since 2026-11-17: their 18S and ITS' agreement
         got = os.path.join(down, kind, LABEL_FILES[kind][0])
-        if os.path.isfile(got) and not os.path.isfile(os.path.join(out, f"{name}.fna.gz")):
-            references.main([kind, "--fasta", got, "--taxdump", taxdump, "--out", out])
+        if os.path.isfile(got):
+            make(name, got, kind, "--fasta", got, "--taxdump", taxdump)
     listed = []
     for name in ("EukDetect2", "MetaPhlAn4", "PR2", "SILVA", "UNITE"):  # the first: breadth.tsv's compared one
         if name == "EukDetect2":
@@ -225,15 +256,15 @@ def odb(bench, given=None, log=print):
 
 
 def versions(bench):
-    """{name: the version downloaded} of the other references in BENCH (databases.tsv's `version`)."""
+    """{name: the version downloaded} of the other references in BENCH (databases.tsv's `version`); MetaPhlAn's: that
+    of the archive its records were made from (since 2026-12-23), before then BENCH's."""
     out = {}
     down = os.path.join(bench, "downloads")
     if os.path.isfile(os.path.join(down, "pr2", os.path.basename(PR2_URL.format(v=PR2_VERSION)))):
         out["PR2"] = PR2_VERSION
-    mpa = os.path.join(down, "metaphlan")
-    tars = sorted(n for n in os.listdir(mpa) if n.endswith(".tar")) if os.path.isdir(mpa) else []
-    if tars:
-        out["MetaPhlAn4"] = tars[-1][:-len(".tar")]
+    mpa = made_from(bench, "MetaPhlAn4") or os.path.basename(mpa_archive(bench) or "")
+    if mpa:
+        out["MetaPhlAn4"] = mpa.split("\t")[0][:-len(".tar")]
     if os.path.isfile(os.path.join(down, "eukdetect2", EUKDETECT_FILES[0])):
         out["EukDetect2"] = f"Zenodo record {EUKDETECT_RECORD}"
     for kind, name, version in (("silva", "SILVA", labels.SILVA_VERSION), ("unite", "UNITE", labels.UNITE_VERSION)):

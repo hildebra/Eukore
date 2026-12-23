@@ -663,14 +663,16 @@ def background_rows(table):
     return out
 
 
-def read_background(table, folder):
+def read_background(table, folder, missing=None):
     """The background list's genomes in folder (fetched by prep.py) -> [(name, path, taxid or None)] of
-    those there."""
+    those there; missing: a list given takes the accessions of the others."""
     out = []
     for acc, _assembly, organism, taxid in background_rows(table):
         path = os.path.join(folder, f"{acc}.fna.gz")
         if os.path.isfile(path):
             out.append((organism.replace(" ", "_"), path, taxid))
+        elif missing is not None:
+            missing.append(acc)
     return out
 
 
@@ -688,20 +690,33 @@ def background_url(accession, assembly):
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 
 
+def not_fasta(path):
+    """Why a downloaded file (compressed or not) is no FASTA, or "" (util.fetch_file's check)."""
+    with util.open_text(path) as fh:
+        return "" if fh.read(1) == ">" else "not a FASTA"
+
+
 def fetch_background(table, folder, log=print):
-    """The background list's genomes into folder (kept when there); a sequence's plain FASTA compressed there."""
+    """The background list's genomes into folder (kept when there); a sequence's plain FASTA compressed there. Raises
+    OSError, the others fetched, where one could not be (since 2026-12-23: the benchmark ran without it unsaid)."""
     os.makedirs(folder, exist_ok=True)
+    failed = []
     for acc, assembly, organism, _taxid in background_rows(table):
         path = os.path.join(folder, f"{acc}.fna.gz")
-        if os.path.isfile(path):
+        if os.path.isfile(path) and not not_fasta(path):
             continue
         plain = not acc.startswith(("GCF_", "GCA_"))
         got = path[:-len(".gz")] + ".part" if plain else path
-        why = util.fetch_file(background_url(acc, assembly), got, gzip_check=not plain)
+        # E-utilities answers an error with a text of its own, not with an HTTP error
+        why = util.fetch_file(background_url(acc, assembly), got, gzip_check=not plain,
+                              check=not_fasta if plain else None)
         if why:
             log(f"WARNING: read background {acc} ({organism}): {why}")
+            failed.append(acc)
         elif plain:
             with open(got, "rb") as src, util.bgzf_open(util.part_of(path), "wb") as out:
                 shutil.copyfileobj(src, out, 1 << 24)
             os.replace(util.part_of(path), path)
             os.remove(got)
+    if failed:
+        raise OSError(f"read background not fetched: {', '.join(failed)}")

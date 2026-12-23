@@ -41,7 +41,8 @@ import time
 
 from . import ROOT  # noqa: F401  (the checkout on the path)
 from . import checks, databases, guidance, history, prep, reads, resource, tree as tree_mod
-from eukore import benchmarks, ncbi as ncbi_mod, package as package_mod
+from .history import species_of
+from eukore import benchmarks, ncbi as ncbi_mod
 
 
 def read_summary(rows):
@@ -90,12 +91,6 @@ def timed(log, what):
         yield
     finally:
         log(f"  [{what}: {(time.monotonic() - began) / 60:.1f} min]")
-
-
-def species_of(package):
-    """The package's species.tsv: {taxid: row, its supergroup set (format 5's group)}."""
-    return {r["taxid"]: dict(r, supergroup=r.get("group") or r.get("supergroup", "-"))
-            for r in package_mod.read_table(package, "species.tsv")}
 
 
 def breadth_with(rows, species, theirs, ncbi):
@@ -189,7 +184,7 @@ def run(package, bench, out, threads=1, minimap2=None, log=print, tmp=None, taxd
             benchmarks.write(out, "breadth.tsv", benchmarks.BREADTH_COLUMNS, rows)
             summary["breadth"] = dict(next(({k: v for k, v in r.items() if k != "supergroup"} for r in rows
                                             if r["supergroup"] == "all"), {}), compared_name=first)
-        added = benchmarks.overlap_rows(species, theirs, ncbi)
+        added = benchmarks.overlap_rows({t: r for t, r in species.items() if resource.any_record(r)}, theirs, ncbi)
         kept = [r for r in benchmarks.rows_of(os.path.join(out, "overlap.tsv")) if r["database"] not in theirs]
         rows = kept + added
         benchmarks.write(out, "overlap.tsv", benchmarks.OVERLAP_COLUMNS, rows)
@@ -233,14 +228,20 @@ def run(package, bench, out, threads=1, minimap2=None, log=print, tmp=None, taxd
     tests = [r["accession"] for r in benchmarks.rows_of(tests_file)] if os.path.isfile(tests_file) else []
     if want("reads") and tests and minimap2:
         summary["left_out"].pop("reads", None)
+        summary["left_out"].pop("read_background", None)
+        absent = []
+        background = reads.read_background(prep.READ_BACKGROUND, os.path.join(bench, "read_background"), absent)
+        if absent:  # since 2026-12-23
+            summary["left_out"]["read_background"] = f"not in BENCH (prep.py --only background): {', '.join(absent)}"
+            log(f"WARNING: the read benchmark without background genomes {', '.join(absent)} (prep.py --only "
+                "background): the wrong reads are of the others alone")
         work = tempfile.mkdtemp(prefix="read_benchmark.", dir=tmp or out)
         detections, background_hits = [], []
         try:
             with timed(log, "read benchmark"):
                 rows = reads.run(package, ncbi, os.path.join(bench, "read_genomes"), tests, minimap2, threads, work,
-                                 compare, reads.read_background(prep.READ_BACKGROUND,
-                                                                os.path.join(bench, "read_background")),
-                                 None, log, detections=detections, hits_out=background_hits, keep_low=read_low)
+                                 compare, background, None, log, detections=detections, hits_out=background_hits,
+                                 keep_low=read_low)
             benchmarks.write(out, "reads.tsv", reads.COLUMNS, rows)
             benchmarks.write(out, "detection.tsv", reads.DETECT_COLUMNS, detections)
             benchmarks.write(out, "background_hits.tsv", reads.HIT_COLUMNS, background_hits)

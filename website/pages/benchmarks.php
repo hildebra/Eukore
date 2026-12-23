@@ -81,11 +81,12 @@ $counted = array_filter($t['databases'], fn($r) => is_numeric($r['species'] ?? n
 <?php if (!empty($t['breadth_ranks'])): ?>
 <h2 id="breadth">Breadth at every rank</h2>
 <hr>
-<p>The eukaryote taxa NCBI names, those it holds a genome of, and Eukore's: with a genome, and with any record
-  (rRNA reads alone too).</p>
+<p>The eukaryote taxa NCBI names, those it holds a genome of, and Eukore's: with a genome, with a BUSCO gene called in
+  one, and with any record (rRNA reads alone too).</p>
 <?= rows_table($t['breadth_ranks'], ['rank' => 'Rank', 'ncbi_named' => 'NCBI: named', 'ncbi_genome' => 'NCBI: with a genome',
-                                     'eukore_genome' => 'Eukore: with a genome', 'eukore' => 'Eukore: any record'],
-               ['ncbi_named', 'ncbi_genome', 'eukore_genome', 'eukore']) ?>
+                                     'eukore_genome' => 'Eukore: with a genome', 'eukore_busco' => 'Eukore: with a BUSCO gene',
+                                     'eukore' => 'Eukore: any record'],
+               ['ncbi_named', 'ncbi_genome', 'eukore_genome', 'eukore_busco', 'eukore']) ?>
 <?= figure_of($figures, 'breadth_ranks') ?>
 <?php endif; ?>
 

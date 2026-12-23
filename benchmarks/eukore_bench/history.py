@@ -131,6 +131,7 @@ def change_rows(old, new):
 
 
 def species_of(package):
+    """The package's species.tsv: {taxid: row, its supergroup set (format 5's group)}."""
     return {r["taxid"]: dict(r, supergroup=r.get("group") or r.get("supergroup", "-"))
             for r in package_mod.read_table(package, "species.tsv")}
 

@@ -3,17 +3,20 @@
 parts makes available. Drawn with the paper's palette (benchmarks/eukore_bench/figures.py).
 
     python3 docs/figures/overview.py                              # docs/figures/overview.png, the numbers below
-    python3 docs/figures/overview.py --package OUT/Eukore_2026.11 # the package's counts (its manifest) head panel b
+    python3 docs/figures/overview.py --package OUT/Eukore_2026.11 # the package's own species, counts and format
     python3 docs/figures/overview.py --format svg --no_marks      # without the "added in 0.2" marks
     python3 docs/figures/overview.py --slide                      # overview_slide.png: fewer items, 16:9, the logo
 
 The numbers are NUMBERS below: the genomes' those of the 2026-11-17 build (Eukore_2026.11, Eukore 0.2.7), the
-references' those of 2026-11; the text is format 7's (the build's Eukore and format: the package's with --package).
-An item that starts with "*" is a part added since Eukore 0.2 (format 5) and gets a mark (--no_marks: none; the figures in docs/ and on the website are drawn so).
-With --package panel b carries the package's own counts; update NUMBERS where the sources moved.
+references' those of 2026-11. With --package the species by source, the counts that head panel b and the Eukore and
+format are the package's own (since 2026-12-23 the species too), and the parts of formats 8 to 10 are drawn where its
+format holds them (since()); the rest is NUMBERS': update them where the sources moved.
+An item that starts with "*" is a part added since Eukore 0.2 (format 5) and gets a mark (--no_marks: none; the figures
+in docs/ and on the website are drawn so).
 """
 
 import argparse
+import collections
 import json
 import os
 import sys
@@ -25,7 +28,7 @@ ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 # moved there: this script did not run since)
 sys.path[:0] = [ROOT, os.path.join(ROOT, "benchmarks")]
 from eukore_bench import figures as pb  # noqa: E402
-from eukore import __version__ as VERSION  # noqa: E402
+from eukore import __version__ as VERSION, benchmarks  # noqa: E402
 plt = pb.plt
 from matplotlib.patches import FancyBboxPatch, FancyArrowPatch  # noqa: E402 (after plot_benchmarks' rcParams)
 
@@ -57,6 +60,11 @@ EM = 0.54 * FS_BODY * 0.3528    # DejaVu Sans: a character's width in mm, on ave
 
 def fmt(text, n):
     return text.format(**n)
+
+
+def since(n, number, *items):
+    """The items of a part that the package holds since format `number`: none for a package before it."""
+    return [fmt(i, n) for i in items] if int(n["format"]) >= number else []
 
 
 def wrap(items, w):
@@ -161,7 +169,8 @@ def panel_a_content(n):
             "PR2 5.1.1 · KSGP · SILVA 138.2* · UNITE 10.0* · MIDORI2*: names and record ids",
             "* Open Tree 3.7.3 (with GBIF, WoRMS, IRMNG, Index Fungorum ids) · BOLD BINs"]),
         ("quality screens", [
-            fmt("NCBI's FCS-GX and ANI reports · FCS-GX database ({fcs_gx_db}) · tiara · UniVec", n)]),
+            fmt("NCBI's FCS-GX and ANI reports · FCS-GX database ({fcs_gx_db}) · tiara · UniVec", n)]
+            + since(n, 8, "* GTDB's bacteria and archaea")),
     ]]
     fetch = [Box("genome set", [
         "one best assembly per species: NCBI's flags, FCS-GX and ANI exclude; then RefSeq reference, "
@@ -190,6 +199,8 @@ def panel_a_content(n):
         ("checks across species", [
             "own-species agreement, 99% collapses, length outliers, rDNA chimera screen, each 18S a nucleus'",
             "* MIDORI2's records screened: misnamed, chimeric, nuclear copies",
+            *since(n, 8, "* the copies screened against GTDB: a prokaryote's is low; species near-identical across "
+                         "genera listed"),
             "* a tier high / unverified / medium / low, with its reasons, on every copy, record and organelle "
             "gene; a tier on every genome"]),
         ("* genetics", [
@@ -256,6 +267,7 @@ def panel_b_content(n):
             "* supergroup and group of every species",
             "* crossrefs.tsv: Open Tree, GBIF, WoRMS, IRMNG, Index Fungorum, UNITE SH, BOLD BIN",
             "genomes.tsv: accession, flags, rRNA copies, genetic code*, duplication*, type material*",
+            *since(n, 8, "* prokaryote_screen.tsv: the copies' windows against GTDB"),
             "* taxonomy/: NCBI's, cut to the package, 3 codes per node; EUKARYOME's as one tree; PR2's and "
             "KSGP's records linked"]),
         ("busco/, markers/", [
@@ -286,7 +298,11 @@ def panel_b_content(n):
             "assembly.tsv.gz: size, contiguity, gaps, GC and its spread, masking, CpG, telomeres",
             fmt("{tetranucleotides} tetranucleotides; sourmash sketches", n),
             "ncbi.tsv.gz: NCBI's own summary",
-            "* codons.tsv.gz: the genetic-code evidence"]),
+            "* codons.tsv.gz: the genetic-code evidence",
+            *since(n, 8, "* species_pairs.tsv: species near-identical across genera"),
+            *since(n, 9, "* species_dropped.tsv: crosses and isolates' twins left out",
+                   "* for protal: species_groups.tsv; prokaryote_contigs.tsv, the prokaryotes' contigs in its sketch's "
+                   "genomes, by k-mers" + (" and marker genes" if int(n["format"]) >= 10 else ""))]),
         ("* intraspecific/", [
             fmt("{panel_species} species × {panel_assemblies} further assemblies: their copies, rDNA and "
                 "organelle genes", n),
@@ -297,8 +313,8 @@ def panel_b_content(n):
                 "run time", n),
             "summary.json: the headline figures"]),
         ("manifest.json", [
-            "format 7; the version of every input; the package's counts; every file's size and MD5; "
-            "written last",
+            fmt("format {format}; the version of every input; the package's counts; every file's size and MD5; "
+                "written last", n),
             "read by protal (its 30 BUSCOs), phylogenetics, primer design, contamination screens: plain TSV, "
             "by column header"]),
     ]]
@@ -342,12 +358,18 @@ def panel_b(ax, n, marks, counts):
 
 
 def manifest_counts(package, short=False):
-    """The package's counts for panel b's head (its manifest's), and its Eukore and format into NUMBERS. short: the
-    slide's line, without the taxa (since 2026-11-17: with the species of organelle genes alone it ran off the slide)."""
+    """The package's counts for panel b's head (its manifest's), and its Eukore, format and species by source
+    (species.tsv's; since 2026-12-23) into NUMBERS. short: the slide's line, without the taxa (since 2026-11-17: with
+    the species of organelle genes alone it ran off the slide)."""
     with open(os.path.join(package, "manifest.json")) as fh:
         m = json.load(fh)
     c = m["counts"]
     NUMBERS.update(eukore=str(m.get("eukore", VERSION)), format=str(m.get("format", NUMBERS["format"])))
+    NUMBERS["sources"] = str(int(NUMBERS["sources"]) + len(since(NUMBERS, 8, "GTDB")))
+    held = collections.Counter(r["source"] for r in benchmarks.rows_of(os.path.join(package, "species.tsv")))
+    if held:  # a model species' reference is an NCBI assembly too
+        NUMBERS.update(ncbi_species=f"{held['ncbi'] + held['model']:,}", toga2_species=f"{held['toga2']:,}",
+                       tsa_species=f"{held['tsa']:,}", eukprot_species=f"{held['no_assembly']:,}")
     organelle = sum(sum(v.values()) for v in c.get("organelle_genes", {}).values())
     # the species of organelle genes alone (format 7; since 2026-11-17: 244,135 of the 2026-11 build's 328,262)
     alone = [("organelle genes alone", f"{c['species_organelle_only']:,}")] if c.get("species_organelle_only") else []
@@ -397,7 +419,7 @@ def slide(n, counts):
         ("names and ids", [
             "NCBI's and EUKARYOME's taxonomy; PR2, KSGP, SILVA, UNITE, MIDORI2",
             "Open Tree, GBIF, WoRMS, IRMNG, BOLD"]),
-        ("quality", ["NCBI's FCS-GX and ANI reports, tiara"]),
+        ("quality", ["NCBI's FCS-GX and ANI reports, tiara" + (", GTDB" if since(n, 8, "GTDB") else "")]),
     ]]
     build = [Box(t, items, wb) for t, items in [
         ("fetch: the genome set", ["one best assembly per species; contaminated and misidentified ones excluded"]),
@@ -454,7 +476,7 @@ def slide(n, counts):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--package", help="a package whose manifest's counts head panel b")
+    p.add_argument("--package", help="a package whose species, counts and format are drawn")
     p.add_argument("--out", default=HERE)
     p.add_argument("--name", help="the file's name (overview; overview_slide with --slide)")
     p.add_argument("--format", default="png", choices=("png", "svg", "pdf"))

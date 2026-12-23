@@ -104,7 +104,7 @@ def gencode_rows(package, species):
 def rdna_rows(package, species, published=RDNA_PUBLISHED):
     """rdna_published.tsv's rows: each species of the published list the package holds a genome of, with its rDNA
     copies by read depth (`-` where not measured), the units its assembly holds, and whether the reads' number lies
-    within the published range (`t`, `f`, `-`)."""
+    within the published range (`t`, `f`; `-` where not measured or no range is published)."""
     if not os.path.isfile(published):
         return []
     with open(published) as fh:
