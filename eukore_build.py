@@ -82,7 +82,7 @@ NO_ASSEMBLY = os.path.join(sources.DATA, "no_assembly.fna.gz")
 PUBLISHED_BATCH = 250  # published reads a barrnap + ITSx run
 # the published reads' regions, kept in WORK/published: a new name where their borders change (the step
 # published_regions' MAJOR, versions.STEPS, its history there), so that a rerun annotates them again (its batches named
-# anew: published_batches)
+# anew: published_batches). Without ITSx in a file of its own: published_file
 PUBLISHED_REGIONS = f"regions.{versions.major('published_regions')}.tsv"
 FCS_THREADS = 4  # cores of each FCS-GX run (GX_NUM_CORES); -t / FCS_THREADS runs at once
 PACK_THREADS = 8  # done folders packed at once (pack_pass: small files read, one written)
@@ -1516,16 +1516,16 @@ def published(opts, src_dir, ncbi):
     """The published reads (EUKARYOME's long reads and SSU set, ROD's operons) with their regions and NCBI labels ->
     (records [(name, sequence, row)], their audits {name: audit.audit_reads' result}), their regions and (since
     2026-11-14) their ends' and flanks' audits kept in WORK/published/PUBLISHED_REGIONS (a rerun reads them). The reads
-    not annotated yet are annotated here, shared with the other runs on the WORK (annotate_published), whose last
-    batches this run awaits. A read is on its rRNA's strand; one whose line holds no audit of this AUDIT_RECORD (a
-    line of before 2026-11-14) is audited by the package stage (audit.clean)."""
+    not annotated yet, or audited by another AUDIT_RECORD's rules, are done here, shared with the other runs on the
+    WORK (annotate_published), whose last batches this run awaits; one without regions at the end is left out. A read
+    is on its rRNA's strand; one whose audit could not be made again is audited by the package stage (audit.clean)."""
     reads = published_reads(opts, src_dir, ncbi)
     known, unread = annotate_published(opts, reads, ncbi, wait=True)
     out, audits = [], {}
     for name, seq, taxid, source, how, accession, extra in reads:
         if name in unread:
             continue
-        regions, complete, strand, _digest, audited = known.get(name, ("-", "f", "+", None, None))
+        regions, complete, strand, _digest, audited = known[name]
         # a 5S beyond its 28S no region (since 2026-11-20: rrna.without_5s; the audit cuts it off as another gene)
         regions_list = rrna.without_5s(rrna.parse_regions(regions))
         seq = rrna.revcomp(seq) if strand == "-" else seq  # the record on its unit's strand, as its regions
@@ -1663,18 +1663,31 @@ def midori2_published(opts, ncbi, chosen, calls=None, choice=None):
     return out
 
 
+def published_file():
+    """The regions cache's name (a process' own file: its name before .tsv, .<host>-<pid>.tsv): PUBLISHED_REGIONS, or
+    one of its own without ITSx (since 2026-12-23: the borders barrnap's alone, once kept taken by a run with ITSx)."""
+    return PUBLISHED_REGIONS if shutil.which("ITSx") else PUBLISHED_REGIONS[:-len(".tsv")] + "_no_itsx.tsv"
+
+
+def published_current(line):
+    """Whether a read's line of the regions cache (published_known's; None: none) holds an audit by today's rules."""
+    return line is not None and audit_mod.parse_audit(line[4]) is not None
+
+
 def published_known(cache_dir, reads):
     """The regions cache's reads of every process that annotated (one file each; since 2026-11-08: one file all runs
     appended to, the lines of two package stages on one WORK interleaved): {name: (regions, lsu_complete, strand,
-    digest)} of the reads its line names with (a line since 2026-11-08) their sequence's digest: a source's new release
-    with a read changed under its name has it annotated again."""
-    stem = os.path.join(cache_dir, PUBLISHED_REGIONS[:-len(".tsv")])
+    digest, audit)} of the reads its line names with (a line since 2026-11-08) their sequence's digest: a source's new
+    release with a read changed under its name has it annotated again. Of a read's lines in several files one with
+    today's audit (published_current) is taken, whichever file is read last."""
+    stem = os.path.join(cache_dir, published_file()[:-len(".tsv")])
     digests = {n: read_digest(s) for n, s, *_ in reads}
     known = {}
     for path in [stem + ".tsv"] + sorted(glob.glob(glob.escape(stem) + ".*.tsv")):
         # a changed read's line of before left out here (since 2026-12-23: after the files were merged, so that an old
         # line of a file read later hid the read's own)
-        known.update((n, got) for n, got in read_regions(path).items() if n in digests and got[3] in (None, digests[n]))
+        known.update((n, got) for n, got in read_regions(path).items() if n in digests and got[3] in (None, digests[n])
+                     and (published_current(got) or not published_current(known.get(n))))
     return known
 
 
@@ -1686,7 +1699,7 @@ def published_batches(reads, ncbi):
     out = []
     for i in range(0, len(every), PUBLISHED_BATCH):
         batch = every[i:i + PUBLISHED_BATCH]
-        key = hashlib.md5((PUBLISHED_REGIONS + "\n" + "".join(f"{n}\t{read_digest(s)}\t{t}\n" for n, s, t in batch))
+        key = hashlib.md5((published_file() + "\n" + "".join(f"{n}\t{read_digest(s)}\t{t}\n" for n, s, t in batch))
                           .encode()).hexdigest()[:16]
         out.append((key, batch))
     return out
@@ -1696,9 +1709,9 @@ PUBLISHED_POLL = 30  # seconds between looks at the batches other runs annotate
 
 
 def published_done(cache_dir):
-    """The batches every run marked done: the lines of WORK/published/done.*.txt (one file a process, a batch a line;
-    few files on a shared file system: a file a batch would be ~1,000)."""
-    done = set()
+    """The batches every run marked done, and how often each: the lines of WORK/published/done.*.txt (one file a
+    process, a batch a line; few files on a shared file system: a file a batch would be ~1,000)."""
+    done = collections.Counter()
     for path in glob.glob(os.path.join(cache_dir, "done.*.txt")):
         with contextlib.suppress(OSError), open(path) as fh:
             done.update(line.strip() for line in fh if line.endswith("\n"))
@@ -1709,23 +1722,29 @@ def annotate_published(opts, reads, ncbi, wait=True):
     """The published reads not annotated yet, in batches (published_batches) shared with every other run on the WORK
     (since 2026-11-12): a batch is claimed (WORK/published/.<batch>.claim, removed once done; a dead run's taken
     over), annotated by a pool of processes, its lines added to this process' regions cache, then marked done (a line
-    in this process' done.<host>-<pid>.txt). wait: a run that needs them all (the package stage) waits for the
+    in this process' done.<host>-<pid>.txt). A batch is left while one of its reads has no line with today's audit
+    (published_current), marked done or not (since 2026-12-23: a line lost made its read an 18S record of its whole
+    length, and reads audited by older rules were audited by each package stage, alone, their audits not kept); a read
+    whose regions are known is audited again alone. wait: a run that needs them all (the package stage) waits for the
     batches other runs hold, else (an array's task) it leaves them -> (known: published_known's of all runs, unread:
-    the reads of batches that failed here)."""
+    the reads without a line then, or whose batch failed here)."""
     cache_dir = os.path.join(opts.work, "published")
     os.makedirs(cache_dir, exist_ok=True)
+    before = published_done(cache_dir)  # read before the lines: a batch marked meanwhile is not taken for one left
     known = published_known(cache_dir, reads)
-    batches = published_batches(reads, ncbi)
-    marked = [published_done(cache_dir), time.time()]  # the done batches, read again at most every few seconds
+    marked = [collections.Counter(before), time.time()]  # the marks, read again at most every few seconds
 
-    def done(key, fresh=False):
-        if key not in marked[0] and (fresh or time.time() - marked[1] > 5):
+    def done(key, fresh=False):  # a batch left: marked since this run looked
+        if marked[0][key] <= before[key] and (fresh or time.time() - marked[1] > 5):
             marked[:] = [published_done(cache_dir), time.time()]
-        return key in marked[0]
-    left = [(k, b) for k, b in batches if not done(k) and not all(n in known for n, _s, _t in b)]
-    barrnap, failed, unread = shutil.which("barrnap"), {}, set()
+        return marked[0][key] > before[key]
+    left = [(k, b) for k, b in ((k, [r for r in b if not published_current(known.get(r[0]))])
+                                for k, b in published_batches(reads, ncbi)) if b]
+    barrnap, failed = shutil.which("barrnap"), {}
     if left and barrnap:
-        say(f"published reads: {sum(len(b) for _k, b in left):,} to annotate (barrnap, ITSx), {len(left):,} batches "
+        old = sum(n in known for _k, b in left for n, _s, _t in b)
+        say(f"published reads: {sum(len(b) for _k, b in left) - old:,} to annotate (barrnap, ITSx)"
+            + (f", {old:,} to audit again" if old else "") + f", {len(left):,} batches "
             "shared with the other runs on the WORK" + ("" if wait else ", those they hold left to them"))
         # each array task starts at its own place among them: fewer claims met
         task, tasks = os.environ.get("SLURM_ARRAY_TASK_ID", ""), os.environ.get("SLURM_ARRAY_TASK_COUNT", "")
@@ -1761,7 +1780,7 @@ def annotate_published(opts, reads, ncbi, wait=True):
                     continue
                 tried.add(key)
                 held[key] = path
-                yield key, batch
+                yield key, batch, {n: known[n][:3] for n, _s, _t in batch if n in known}
 
         def others():  # the batches other runs finished, counted once
             for key, _b in order:
@@ -1772,7 +1791,7 @@ def annotate_published(opts, reads, ncbi, wait=True):
         heart = threading.Thread(target=beat, daemon=True)
         heart.start()
         me = f"{socket.gethostname()}-{os.getpid()}"
-        cache = os.path.join(cache_dir, f"{PUBLISHED_REGIONS[:-len('.tsv')]}.{me}.tsv")
+        cache = os.path.join(cache_dir, f"{published_file()[:-len('.tsv')]}.{me}.tsv")
         digest = {n: read_digest(s) for _k, b in left for n, s, _t in b}
         # each batch's reads audited too (their ends and flanks; since 2026-11-14), one thread a process
         univec, primers, nhmmer, hmm = audit_mod.tools(getattr(opts, "sources", None), sources)
@@ -1781,8 +1800,8 @@ def annotate_published(opts, reads, ncbi, wait=True):
         try:
             with util.process_pool(opts.threads) as pool, open(cache, "a", newline="\n") as fh, \
                     open(os.path.join(cache_dir, f"done.{me}.txt"), "a", newline="\n") as marks:
-                if fh.tell() and not util.ends_in_newline(cache):  # a killed run's last line cut: the next starts anew
-                    fh.write("\n")
+                if fh.tell() and not util.ends_in_newline(cache):  # a killed run's last line cut: a field more, so
+                    fh.write("\tcut\n")  # that it is never read as a whole one; the next starts anew
                 while True:
                     ran = False
                     for key, got, why in util.unordered(pool, work, claimable(), progress,
@@ -1791,12 +1810,13 @@ def annotate_published(opts, reads, ncbi, wait=True):
                         fh.writelines(f"{name}\t{regions}\t{complete}\t{strand}\t{digest[name]}\t{audited}\n"
                                       for name, (regions, complete, strand, audited) in got.items())
                         fh.flush()
+                        os.fsync(fh.fileno())  # on the storage before the mark: another node may see that first
                         if why:
                             failed[key] = why
                         else:  # marked done once its lines are written
                             marks.write(key + "\n")
                             marks.flush()
-                            marked[0].add(key)
+                            marked[0][key] += 1
                         release(held.pop(key))
                         counted.add(key)
                         progress.step(size[key], failed=bool(why))
@@ -1813,33 +1833,38 @@ def annotate_published(opts, reads, ncbi, wait=True):
                 release(path)
         if not wait and others():
             say(f"  published reads: {len(others()):,} batches left to the other runs")
-    known = published_known(cache_dir, reads)
-    if failed:
-        unread = {n for k, b in left if k in failed for n, _s, _t in b if n not in known}
+    known = published_known(cache_dir, reads) if left else known
+    of_failed = {n for k, b in left if k in failed for n, _s, _t in b}
+    unread = {n for n, *_ in reads if n not in known and (wait or n in of_failed)}
+    if failed or unread:
         # left out (since 2026-11-10: each went into the package as an 18S record of its whole length, a 4-6 kb
         # operon read among the 18S, on the strand it came in, until a rerun annotated it)
-        say(f"WARNING: published reads: {len(failed)} batches of {PUBLISHED_BATCH} failed (e.g. "
-            f"{next(iter(failed.values()))}): their {len(unread):,} reads left out of this package, annotated again "
-            "by a rerun")
+        why = f"{len(failed)} batches of {PUBLISHED_BATCH} failed (e.g. {next(iter(failed.values()))})" if failed \
+            else "their lines not found" if barrnap else "no barrnap"
+        say(f"WARNING: published reads: {why}: {len(unread):,} reads left out of this package, annotated again by a "
+            "rerun")
     return known, unread
 
 
 def _annotate_claimed(item, barrnap=None, itsx=None, audit=None):
-    """(batch name, batch) -> (batch name, _annotate_batch's result, its failure or None)."""
-    key, batch = item
-    got, why = _annotate_batch(batch, barrnap, itsx, audit)
+    """(batch name, batch, its reads' known regions) -> (batch name, _annotate_batch's result, its failure or None)."""
+    key, batch, known = item
+    got, why = _annotate_batch(batch, barrnap, itsx, audit, known)
     return key, got, why
 
 
-def _annotate_batch(batch, barrnap=None, itsx=None, audit=None):
+def _annotate_batch(batch, barrnap=None, itsx=None, audit=None, known=None):
     """[(name, sequence, ITSx's sets)] -> ({name: (regions text, lsu_complete t/f, strand, audit text)}, None), or ({},
     why) where barrnap, ITSx or the audit failed on it (since 2026-11-08: the error stopped the package stage).
     audit: (UniVec's folder, the rDNA primers, nhmmer, barrnap's HMM) (audit.tools'; since 2026-11-14): each read's
-    ends and flanks audited on its rRNA's strand (audit.audit_reads; audit_text), "-" without."""
+    ends and flanks audited on its rRNA's strand (audit.audit_reads; audit_text), "-" without. known: {name: (regions
+    text, lsu_complete, strand)} of the reads to audit alone (since 2026-12-23: ITSx is most of the time)."""
     try:
-        found = rrna.published_regions([(n, s) for n, s, _t in batch], barrnap, itsx,
+        known = known or {}
+        found = rrna.published_regions([(n, s) for n, s, _t in batch if n not in known], barrnap, itsx,
                                        sets={n: t for n, _s, t in batch})
-        got = {name: (rrna.regions_text(found[name][0]), "t" if found[name][1] else "f", found[name][3])
+        got = {name: known[name] if name in known else
+               (rrna.regions_text(found[name][0]), "t" if found[name][1] else "f", found[name][3])
                if name in found else ("-", "f", "+") for name, _s, _t in batch}
         audited = {}
         if audit is not None:

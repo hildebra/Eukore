@@ -278,8 +278,10 @@ package is written); what the steps' process pools add at once has not been meas
 230,000) are annotated by barrnap and ITSx, which needs no genome. Every run on the WORK splits them into the same
 batches of 250. The array's tasks, once their genomes and passes are done, annotate the batches no other task holds
 (a claim each; a dead task's batch is taken over). The final job annotates what is left and waits for batches still
-held elsewhere. Until then the final job annotated them all alone. `bash tools/eukore.sh build N` on a WORK whose
-genomes are all done therefore spreads this step over N nodes; `bash tools/eukore.sh final` alone runs it on one.
+held elsewhere. Since 2026-12-23 a batch with a read whose line is missing, cut or of an older audit is done again (a
+read of an older audit is audited alone, its regions kept). Until 2026-11-12 the final job annotated them all alone.
+`bash tools/eukore.sh build N` on a WORK whose genomes are all done therefore spreads this step over N nodes;
+`bash tools/eukore.sh final` alone runs it on one.
 
 The 18S records' 99% types are made per species by a pool of processes, and pairs that cannot reach 99% are ruled
 out by their shared 8-mers before they are aligned (the q-gram lemma: the types are the same). Until then this ran

@@ -112,6 +112,12 @@ class UnitTest(unittest.TestCase):
             self.assertEqual([r[0] for r in regions], ["18S", "ITS1", "5.8S", "28S", "5S"])
             self.assertTrue(all(a < b for _n, a, b in regions))
             self.assertTrue(all(x[2] <= y[1] for x, y in zip(regions, regions[1:])))
+            # since 2026-12-23 said in the record's flags, its tier as it was
+            row = dict(kind="rDNA", own_species="t", screen="-", ambiguous="0", gaps=0, lsu_complete="t")
+            self.assertEqual(rrna.confidence(dict(row, regions_list=regions)), ("high", "its2_in_28s"))
+            self.assertEqual(rrna.confidence(dict(row, regions_list=regions, own_species="-")),
+                             ("unverified", "own_species_undecided,its2_in_28s"))
+            self.assertEqual(rrna.confidence(dict(row, regions_list=unit["regions"])), ("high", "-"))
 
     def test_a_genomes_record_is_its_18s_to_its_28s(self):
         # since 2026-11-20 the spacer's 5S is no region of the record: cut to the 18S to the 28S, its place on the
@@ -233,12 +239,18 @@ class ResumeTest(unittest.TestCase):
             self.assertEqual(eukore_build.read_digest("ACGT"), "f1f8f4bf413b")
             # a read changed under its name: its own line is taken, whichever file is read last (since 2026-12-23:
             # the last file's line hid it, and the read went into the package without its regions)
-            stem = eukore_build.PUBLISHED_REGIONS[:-len(".tsv")]
+            stem = eukore_build.published_file()[:-len(".tsv")]
             for name, digest in ((".a.tsv", "f1f8f4bf413b"), (".b.tsv", "0" * 12)):
                 with open(os.path.join(tmp, stem + name), "w", newline="\n") as fh:
                     fh.write(f"EUK_5\t18S:0-4\tt\t+\t{digest}\n")
             self.assertEqual(eukore_build.published_known(tmp, [("EUK_5", "ACGT", 1), ("EUK_6", "AC", 1)]),
                              {"EUK_5": ("18S:0-4", "t", "+", "f1f8f4bf413b", None)})
+            # audited again since: that line is taken, not the older audit's in a file read after it (2026-12-23)
+            now = eukore_build.audit_mod.audit_text((0, 4, [], [], (0, 0)))
+            for name, audited in ((".c.tsv", now), (".d.tsv", "1|0|4||")):
+                with open(os.path.join(tmp, stem + name), "w", newline="\n") as fh:
+                    fh.write(f"EUK_5\t18S:0-4\tt\t+\tf1f8f4bf413b\t{audited}\n")
+            self.assertEqual(eukore_build.published_known(tmp, [("EUK_5", "ACGT", 1)])["EUK_5"][4], now)
 
     def test_no_genome_deleted_without_keep_gb(self):
         # since 2026-11-08 deleting genome files is asked for (--keep_gb): a superseded assembly's kept without it

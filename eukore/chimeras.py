@@ -42,7 +42,6 @@ import os
 import subprocess
 import tempfile
 import threading
-import zlib
 
 from . import util
 
@@ -212,9 +211,12 @@ def _scores(queries, flagged, refs, minimap2, threads, tmp):
 
 
 def _call(q, seq, own, phyla, by_phylum, ref_phyla, refs):
-    """One flagged query's call -> (call, foreign intervals [(start, end)], standing counts, evidence)."""
+    """One flagged query's call -> (call, the intervals not its own [(start, end)]: the windows that stand for another
+    phylum and, since 2026-12-23, those another phylum fits MARGIN better than its label's at whatever identity (a
+    foreign part's variable stretches, 95-97% like its genomes, were kept as the record's own), the references of the
+    standing ones, evidence)."""
     stands, leans = collections.Counter(), 0
-    run, longest, best_foreign, foreign = 0, 0, 0.0, []
+    run, longest, best_foreign, foreign, nearer = 0, 0, 0.0, [], []
     targets = set()
     for s in window_starts(len(seq), WINDOW, VERIFY_STEP):
         scores = dict(by_phylum.get((q, s), {}))
@@ -236,6 +238,8 @@ def _call(q, seq, own, phyla, by_phylum, ref_phyla, refs):
             targets.add(target)
         else:
             run = 0
+            if own in ref_phyla and top != own and ident - scores[own][0] >= MARGIN:
+                nearer.append((s, s + WINDOW))
         leans += lean
     others = {p for p in stands if p != own}
     strong = longest >= STRONG_RUN or best_foreign >= STRONG_IDENTITY
@@ -255,7 +259,7 @@ def _call(q, seq, own, phyla, by_phylum, ref_phyla, refs):
         call = "cleared"
     evidence = (",".join(f"{p}:{n}" for p, n in stands.most_common()) + f"; run {longest}, best foreign "
                 f"{best_foreign:.3f}; targets " + ",".join(sorted(targets)[:3]))
-    return call, merge(foreign), sorted(targets), evidence
+    return call, merge(foreign + nearer), sorted(targets), evidence
 
 
 def merge(intervals):
@@ -319,10 +323,6 @@ def window_screen(queries, refs, minimap2, threads=1, tmp=None, searcher=None, l
 
 
 # --- UCHIME ----------------------------------------------------------------------------------------------------------
-
-def fold_of(seq, folds):
-    return zlib.crc32(seq.encode()) % max(1, folds)
-
 
 def uchime_file(vsearch, queries, database, out, threads=1, tmp=None):
     """A UCHIME part (qc.UchimeParams): the queries (a FASTA file) against the whole database, each query's own record
@@ -465,11 +465,3 @@ def uchime_screen(screened, others, genera, searcher, vsearch, threads=1, tmp=No
         log("  UCHIME, confirmed: " + ", ".join(f"{k} {v:,}" for k, v in sorted(collections.Counter(
             ("chimera, own part kept" if k else c) for c, k, _e in calls.values()).items())))
     return calls
-
-
-def write_table(path, rows):
-    with open(util.part_of(path), "w", newline="\n") as fh:
-        fh.write("\t".join(AUDIT_COLUMNS) + "\n")
-        for r in rows:
-            fh.write("\t".join(str(r.get(c, "-")) for c in AUDIT_COLUMNS) + "\n")
-    os.replace(util.part_of(path), path)

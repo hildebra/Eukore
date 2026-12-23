@@ -74,7 +74,6 @@ ADAPTERS = {  # the long-read platforms' adapters, which UniVec_Core (2017) lack
     "ONT_rapid_adapter": "GTTTTCGCATTTATCGTGAAACGCTTTCGCGTTTTTCGTGCGCCGCTTCA",
 }
 RDNA_TARGETS = ("18S", "ITS", "28S")
-TRIM_COLUMNS = ("record", "source", "length_before", "start", "end", "why")
 
 
 # --- vectors ---------------------------------------------------------------------------------------------------------
@@ -490,9 +489,9 @@ def audit_text(result):
 
 
 def parse_audit(text):
-    """audit_text's field -> audit_reads' result, or None where missing or of another AUDIT_RECORD."""
+    """audit_text's field -> audit_reads' result, or None where missing, cut or of another AUDIT_RECORD."""
     f = (text or "").split("|")
-    if len(f) != 6 or f[0] != str(AUDIT_RECORD):
+    if len(f) != 6 or f[0] != str(AUDIT_RECORD) or not re.fullmatch(r"-?\d+,-?\d+", f[5]):
         return None
     g5, g3 = f[5].split(",")
     return (int(f[1]), int(f[2]), [w for w in f[3].split(";") if w], [x for x in f[4].split(",") if x],
@@ -512,9 +511,10 @@ def grown(regions, grow):
 
 
 def apply(name, seq, row, result):
-    """A record with its audit applied -> (sequence, row, its TRIM_COLUMNS row or None): its regions grown where its
-    gene goes on past barrnap's ends (since 2026-11-20), the read cut to its part, its regions shifted, `trimmed`
-    written and the flags added to row["flags_extra"]. A 28S cut at an insertion is partial (lsu_complete false)."""
+    """A record with its audit applied -> (sequence, row, its cut or None: dict(record, source, length_before, start,
+    end, why)): its regions grown where its gene goes on past barrnap's ends (since 2026-11-20), the read cut to its
+    part, its regions shifted, `trimmed` written and the flags added to row["flags_extra"]. A 28S cut at an insertion
+    is partial (lsu_complete false)."""
     a, b, why, flags, grow = result
     flags = sorted(set(list(row.get("flags_extra") or ()) + list(flags)))
     row = dict(row, regions_list=grown(row.get("regions_list"), grow))
@@ -530,7 +530,7 @@ def apply(name, seq, row, result):
 
 def clean(records, vectors=None, primers=None, nhmmer=None, hmm=None, threads=1, tmp=None, log=None, cached=None):
     """The ends' and flanks' audit of the published records [(name, sequence, row)] (a genome's or a curated unit,
-    passed as it is) -> (records, trims [TRIM_COLUMNS rows], counts). cached: {name: audit_reads' result} of the reads
+    passed as it is) -> (records, trims [apply's cuts], counts). cached: {name: audit_reads' result} of the reads
     the published batches audited (eukore_build.published: across the array's nodes); the others audited here."""
     cached = cached or {}
     todo = [(n, s, r.get("regions_list")) for n, s, r in records if r.get("source") in PUBLISHED and n not in cached]
@@ -580,14 +580,6 @@ def stamp(univec, primers, nhmmer, hmm, counts, screen_counts):
     return {"record": AUDIT_RECORD, "univec": sources.SOURCES["UniVec"]["version"] if univec else None,
             "primers": len(primers or ()), "nhmmer": bool(nhmmer), "barrnap_hmm": os.path.basename(hmm) if hmm else None,
             "ends_and_flanks": counts, "chimeras": screen_counts}
-
-
-def write_trims(path, trims):
-    with open(util.part_of(path), "w", newline="\n") as fh:
-        fh.write("\t".join(TRIM_COLUMNS) + "\n")
-        for t in trims:
-            fh.write("\t".join(str(t[c]) for c in TRIM_COLUMNS) + "\n")
-    os.replace(util.part_of(path), path)
 
 
 # --- the chimera screens ---------------------------------------------------------------------------------------------

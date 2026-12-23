@@ -670,7 +670,7 @@ def resplit(saved, sets_of, barrnap, itsx=None, threads=1, work=None, log=None):
                 f"they were (joined's limits since 2026-11-13 not applied)")
         return saved
     limits = "\n".join(map(str, (JOIN_RECORD, JOIN_SHARE, MAX_SSU_LEN, MAX_LSU_SPAN, MAX_INTRON, MIN_LEN, MAX_ITS,
-                                 MAX_ITS1)))
+                                 MAX_ITS1) + (() if itsx else ("no ITSx",))))  # its borders barrnap's: kept apart
     stem = os.path.join(work, "rrna", f"joined.{hashlib.md5(limits.encode()).hexdigest()[:10]}") if work else None
     cache = util.cache_read(stem) if stem else {}
 
@@ -1440,7 +1440,7 @@ def own_species(records, ncbi, vsearch, threads=1, searcher=None, log=None, typi
     The genomes' check and the published reads' need none of each other's verdicts (the published reads' search the
     genomes' 18S, not their verdicts) and run at once (since 2026-12-09): until then one after another, the
     published reads' search (45 minutes in the 2026-11-17 build) and suspects waiting for the genomes' (40 and 2.5)."""
-    from . import screen  # noqa: PLC0415
+    from . import groups, screen  # noqa: PLC0415
     if not vsearch or not records:
         return {}
     began = time.time()
@@ -1464,6 +1464,9 @@ def own_species(records, ncbi, vsearch, threads=1, searcher=None, log=None, typi
     if not genome_reps:
         return {}
     taxid_of = {name: int(row["species_taxid"]) for name, _s, row in records}
+    # the taxa above a group (Eukaryota, Opisthokonta: reads EUKARYOME labels no deeper): a hit of one tells nothing of
+    # whose the 18S of a species below it is, neither against its own clade nor for it (since 2026-12-23)
+    above = {a for t in groups.rows() for a in ncbi.ancestors(t) if a != t}
     cache, out = {}, {}
 
     def forms(names):  # the records' 18S, and with its introns where it has some
@@ -1472,12 +1475,13 @@ def own_species(records, ncbi, vsearch, threads=1, searcher=None, log=None, typi
 
     def check(phase, names, among, searcher):
         """The verdicts of the records `names` against the records `among` -> {name: (own_species, cross)}."""
-        def add(best, hits):  # a hit a species: its best, the record's own genome's left out
+        def add(best, hits):  # a hit a species: its best, the record's own genome's and the taxa above it left out
             for query, got in hits.items():
                 rep = record_of.get(query, query)
                 for i, target in got:
                     t = record_of.get(target, target)
-                    if owner[t] != owner[rep] and i > best[rep].get(taxid_of[t], 0.0):
+                    if owner[t] != owner[rep] and i > best[rep].get(taxid_of[t], 0.0) and not (
+                            taxid_of[t] in above and taxid_of[t] in ncbi.ancestors(taxid_of[rep])):
                         best[rep][taxid_of[t]] = i
         holders = collections.defaultdict(set)  # species -> the genomes and sources holding its 18S
         records_of = collections.defaultdict(list)
@@ -1636,6 +1640,18 @@ def without_5s(regions):
     return [r for r in regions if r[0] != "5S"] or None if regions else regions
 
 
+ITS2_IN_28S = "its2_in_28s"  # a record's flag that lowers no tier (confidence)
+
+
+def its2_in_28s(regions):
+    """Whether an operon's 28S region begins with its ITS2 (regions [(name, start, end)] or None): no ITS2 among them,
+    the 28S starting at the 5.8S's end. So where barrnap's 28S hit reaches back over the 5.8S and ITSx did not find
+    both spacers (units_of, refine; 42,223 of the 2,645,832 operons of the 2026-11-17 build have no ITS2), and in a
+    lineage without an ITS2 (Microsporidia), whose 28S does start there."""
+    at = {n: (a, b) for n, a, b in regions or ()}
+    return "28S" in at and "5.8S" in at and "ITS2" not in at and at["28S"][0] == at["5.8S"][1]
+
+
 def unit_core(row):
     """A genome's extraction row of an rDNA unit cut to its 18S to its 28S (without_5s): its sequence, regions,
     introns and place on the contig (1-based, inclusive; the record on its strand). The extraction keeps its 5S
@@ -1700,9 +1716,6 @@ def counts(rows):
     return {"18S": sum(r["kind"] == "18S" for r in rows), "rDNA": len(units),
             "rDNA_complete": sum(1 for r in units if r["lsu_complete"]),
             "rDNA_contigs": len({r["contig"] for r in units})}
-
-
-COPY_ELEMENTS = ("rDNA_unit", "18S", "5.8S", "28S", "5S")
 
 
 def element_counts(rows):
@@ -1771,7 +1784,8 @@ def confidence(row):
     with another clade's genome, its owner undecided; since 2026-11-14 the audit's audit.MEDIUM: a chimera cut to its
     own part, an uncertain or recurrent chimera call, DNA beside its rRNA kept); unverified where nothing is wrong but
     its own-species check could not decide (until 2026-11-09 medium; until 2026-11-10 every published read's, not
-    checked); else high."""
+    checked); else high. Since 2026-12-23 `its2_in_28s` last among the flags, whatever the tier: where its 28S region
+    starts (its2_in_28s), nothing against the record."""
     from .package import tier  # noqa: PLC0415
     low, medium, unverified = [], [], []
     if row.get("too_long"):  # its 18S over MAX_SSU_LEN: none of the checks run (since 2026-11-13)
@@ -1810,4 +1824,7 @@ def confidence(row):
             medium.append("cross_shared")
         else:
             unverified.append("own_species_undecided")
-    return tier(low, medium, unverified)
+    name, flags = tier(low, medium, unverified)
+    if its2_in_28s(row.get("regions_list")):
+        flags = ITS2_IN_28S if flags == "-" else f"{flags},{ITS2_IN_28S}"
+    return name, flags

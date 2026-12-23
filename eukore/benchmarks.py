@@ -486,10 +486,12 @@ OTHER_MARKERS = ("18S",) + tuple(REGION_MIN) + ORGANELLE_MARKERS  # resolution.t
 
 def region_span(r, region):
     """A records.tsv row's span of a resolution region (REGION_MIN's), or None."""
-    parts = {n: (a, b) for n, a, b in rrna.parse_regions(r.get("regions", "-")) or ()}
+    regions = rrna.parse_regions(r.get("regions", "-")) or ()
+    parts = {n: (a, b) for n, a, b in regions}
     if region == "ITS" and "ITS1" in parts and "ITS2" in parts:
         return parts["ITS1"][0], parts["ITS2"][1]
-    if region == "28S D1-D2" and "28S" in parts and parts["28S"][1] - parts["28S"][0] >= D1D2_BASES:
+    if region == "28S D1-D2" and "28S" in parts and parts["28S"][1] - parts["28S"][0] >= D1D2_BASES \
+            and not rrna.its2_in_28s(regions):  # its first bases an ITS2's (since 2026-12-23)
         return parts["28S"][0], parts["28S"][0] + D1D2_BASES
     return None
 

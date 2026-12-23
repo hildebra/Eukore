@@ -2,8 +2,9 @@
 another organism (a contaminant contig's operon, a misassembled mosaic, a chimeric read) is flagged.
 
 Each record is cut into its parts: its 18S, its junction (ITS1-5.8S-ITS2 with FLANK bases of the 18S and the 28S) and
-the two halves of its 28S; a record without regions is its 18S. Each part is placed among the same part of the other
-records (vsearch, SCREEN_ID or more, the first SCREEN_ACCEPTS). A part is another organism's where
+the two halves of its 28S (the first not where it begins with the ITS2: rrna.its2_in_28s); a record without regions is
+its 18S. Each part is placed among the same part of the other records (vsearch, SCREEN_ID or more, the first
+SCREEN_ACCEPTS). A part is another organism's where
 - its nearest records (within NEAR points of the best; records of its own genome count on neither side) name no taxon
   of its own clade at the rank tested: the deepest of kingdom, phylum, class, order and family at which its NCBI
   lineage names a taxon and the records hold that part of another genome of it;
@@ -47,8 +48,11 @@ def parts_of(seq, regions):
     if ssu and lsu:
         out["junction"] = seq[max(ssu[1], ssu[2] - FLANK):min(lsu[2], lsu[1] + FLANK)]
     if lsu:
+        from .rrna import its2_in_28s  # noqa: PLC0415
         mid = (lsu[1] + lsu[2]) // 2
-        out["28S 5'"], out["28S 3'"] = seq[lsu[1]:mid], seq[mid:lsu[2]]
+        if not its2_in_28s(regions):  # its first bases an ITS2's: no 28S' 5' half (since 2026-12-23)
+            out["28S 5'"] = seq[lsu[1]:mid]
+        out["28S 3'"] = seq[mid:lsu[2]]
     return {k: v for k, v in out.items() if MIN_PART <= len(v) <= MAX_PART}
 
 
@@ -286,6 +290,12 @@ def screen(records, ncbi, vsearch, threads=1, searcher=None, log=None, typings=N
     if not vsearch or not records:
         return {}, collections.Counter()
     lineage = {n: lineage_of(ncbi, r.get("taxid") or r["species_taxid"]) for n, _s, r in records}
+    # a read labelled above the kingdoms (Eukaryota, Opisthokonta) names none, as no protist's kingdom either (since
+    # 2026-12-23: a fungus' 18S beside it made it another kingdom's)
+    above = {a for t, rank in ncbi.rank.items() if rank == "kingdom" for a in ncbi.ancestors(t) if a != t}
+    for n, _s, r in records:
+        if int(r.get("taxid") or r["species_taxid"]) in above:
+            lineage[n][0] = None
     genome = {n: genome_of(n, r) for n, _s, r in records}
     parts = {n: parts_of(s, r.get("regions_list")) for n, s, r in records}
 

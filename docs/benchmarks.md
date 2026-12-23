@@ -229,8 +229,8 @@ What the build shows:
 - **Resolution**: 62.4% of the BUSCO copies are under 99% identical to their nearest congener, against 30.6% of the
   species' 18S: among congeners the BUSCOs tell species apart where the 18S cannot. Of the other markers (measured
   since format 7): COX1 84.6%, ITS 77.6%, the 28S' D1-D2 43.4%, matK 12.1%, rbcL 6.1%. (The ITS' and D1-D2's counts
-  take a published read labelled above the genus for a species of its own; corrected in the code since 2026-12-23, the
-  next build's numbers replace these.)
+  take a published read labelled above the genus for a species of its own, and the D1-D2's some 28S that begin with
+  their ITS2; corrected in the code since 2026-12-23, the next build's numbers replace these.)
 
 | benchmark | figure |
 |---|---|

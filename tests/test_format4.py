@@ -194,6 +194,10 @@ for n, length in seqs.items():
             self.assertEqual(rrna.resplit({"GCA_1": rows}, {"GCA_1": "F"}, barrnap, None, 1, tmp)["GCA_1"], got)
             with open(calls) as fh:
                 self.assertEqual(len(fh.read().split()), runs)
+            # since 2026-12-23 not what a run without ITSx kept, where this one has it (no unit here for it to search)
+            self.assertEqual(rrna.resplit({"GCA_1": rows}, {"GCA_1": "F"}, barrnap, "ITSx", 1, tmp)["GCA_1"], got)
+            with open(calls) as fh:
+                self.assertEqual(len(fh.read().split()), runs + 1)
             # records hold their checks' columns as before
             records = rrna.genome_records("GCA_1", got, 4932, 4932)
             self.assertEqual([n for n, _s, _r in records][:3], ["GCA_1_18S_1", "GCA_1_18S_2", "GCA_1_18S_3"])

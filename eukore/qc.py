@@ -137,7 +137,8 @@ def apart(ncbi, a, b, cache=None):
     key = ("group", a), ("group", b)
     ga = cache[key[0]] if key[0] in cache else cache.setdefault(key[0], group_of(ncbi, a))
     gb = cache[key[1]] if key[1] in cache else cache.setdefault(key[1], group_of(ncbi, b))
-    return ga != gb
+    # a taxon above the other's (since 2026-12-23: a read EUKARYOME labels Eukaryota alone) parts from it nowhere
+    return ga != gb and a not in ncbi.ancestors(b) and b not in ncbi.ancestors(a)
 
 
 def clade_key(ncbi, taxid, cache=None):

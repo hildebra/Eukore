@@ -581,13 +581,13 @@ manifest's `counts.marker_loci` the markers.
 | `taxid`, `species_taxid` | NCBI's; a record labelled above species (format 7: a genus, family, order, ... and Eukaryota, 2759, for a lineage of EUKARYOME's own NCBI names none of) has its taxon's in both |
 | `accession` | its genome; a published record's own INSDC accession (`AB353770`) or assembly where its source names one, not in `genomes.tsv`; `-` for a read without one. `source` tells: `genome` is the package's |
 | `source` | `genome`, `curated_unit`, `EUKARYOME`, `ROD` |
-| `regions` | `name:start-end,...` in order on the record, 0-based, the end excluded: `18S`, `ITS1`, `5.8S`, `ITS2`, `28S`; a region not found is absent. They run on from each other, without a gap, from the first's start to the last's end: the record's rRNA. A genome's record starts at 0 and ends at its last region's end. A published read may keep a few bases beside it (below): the bases of a primer before barrnap's 18S, up to 50 bases not searched again, the 10 bases and model positions kept beside a flank cut off, a flank flagged `flank`, or after a partial 28S the read's own 28S bases the model does not align. A published read's record is the read on its unit's strand (reverse-complemented where its unit lies on -), its regions on it. Until 2026-11-20 a unit's record held the 5S of the spacer beside it (within 3,000 bases after its 28S, else before its 18S) as a region, and the spacer between them in no region |
+| `regions` | `name:start-end,...` in order on the record, 0-based, the end excluded: `18S`, `ITS1`, `5.8S`, `ITS2`, `28S`; a region not found is absent (an ITS2 not found lies at the 28S' start: flag `its2_in_28s`, below). They run on from each other, without a gap, from the first's start to the last's end: the record's rRNA. A genome's record starts at 0 and ends at its last region's end. A published read may keep a few bases beside it (below): the bases of a primer before barrnap's 18S, up to 50 bases not searched again, the 10 bases and model positions kept beside a flank cut off, a flank flagged `flank`, or after a partial 28S the read's own 28S bases the model does not align. A published read's record is the read on its unit's strand (reverse-complemented where its unit lies on -), its regions on it. Until 2026-11-20 a unit's record held the 5S of the spacer beside it (within 3,000 bases after its 28S, else before its 18S) as a region, and the spacer between them in no region |
 | `length` | of the record |
 | `lsu_complete` | `t` where barrnap's 28S hit covers its whole model |
 | `ambiguous`, `homopolymer` | the share of non-ACGT bases; the longest one-base run |
 | `type` | its 99% 18S type within the species (`1`, `2`, ...) |
-| `own_species` | `t`, `f`, or `-`: whether its nearest records of other sources agree with its NCBI lineage to the family or deeper (a genome's contaminant rDNA fails; a genome's copies searched as one per 99% type, so that its own do not fill the hits; its own assembly's records in another source, ROD's, are its own: format 6), `f` by the 18S' own rule (since 2026-11-10; until then `busco/copies.tsv`'s): 97% or more like species all of another class or phylum, its own clade's nearest record (the deepest of its family, order and class another record is of) 2 points or more under that, and the other clade's other species holding it nearer (or that species alone in its clade and its own clade holding nothing 90% like it); a lineage with no record of its class beside it only at 99.5% or more to another phylum's species whose clade holds it too. Of each species the best hit counts; the clades that tell the owner are searched alone where the first 32 hits held none; an 18S with introns is compared as its exons and as its span. A published read's (EUKARYOME's, ROD's; since 2026-11-10, until then `-`) against the genomes' records alone: its source's other reads, labelled by the same hand, vouch for nothing |
-| `screen` | the part screen's flags: `-`, or `part:rank,...`, each a part (`18S`, `junction`, `28S 5'`, `28S 3'`) whose nearest records of other genomes are another clade's at that rank (`kingdom` .. `family`) |
+| `own_species` | `t`, `f`, or `-`: whether its nearest records of other sources agree with its NCBI lineage to the family or deeper (a genome's contaminant rDNA fails; a genome's copies searched as one per 99% type, so that its own do not fill the hits; its own assembly's records in another source, ROD's, are its own: format 6), `f` by the 18S' own rule (since 2026-11-10; until then `busco/copies.tsv`'s): 97% or more like species all of another class or phylum, its own clade's nearest record (the deepest of its family, order and class another record is of) 2 points or more under that, and the other clade's other species holding it nearer (or that species alone in its clade and its own clade holding nothing 90% like it); a lineage with no record of its class beside it only at 99.5% or more to another phylum's species whose clade holds it too. Of each species the best hit counts; the clades that tell the owner are searched alone where the first 32 hits held none; an 18S with introns is compared as its exons and as its span. A published read's (EUKARYOME's, ROD's; since 2026-11-10, until then `-`) against the genomes' records alone: its source's other reads, labelled by the same hand, vouch for nothing. A read labelled above the groups (Eukaryota, 2759; Opisthokonta) counts neither for nor against a species below its taxon, and that label alone makes it no other clade's (since 2026-12-23) |
+| `screen` | the part screen's flags: `-`, or `part:rank,...`, each a part (`18S`, `junction`, `28S 5'`, `28S 3'`) whose nearest records of other genomes are another clade's at that rank (`kingdom` .. `family`). Since 2026-12-23 the `28S 5'` of a record flagged `its2_in_28s` is not screened, nor the kingdom of a read labelled above the kingdoms |
 | `label_from` | how its taxid was found: `assembly`, `rod_taxid`, `eukaryome_name`, `eukaryome_genus`; since format 7 `eukaryome_upward` (by the deepest of its label's family, order, class, phylum, kingdom NCBI names, a EUKARYOME name of a deep lineage by data/eukaryome_names.tsv's NCBI name; else Eukaryota). A taxon not a eukaryote's (a genus a bacterium shares) is never taken |
 | `contig`, `start`, `end`, `strand` | a genome's record: where it lies in the assembly (1-based, inclusive; the 18S span's, or the unit's from its first region to its last); `-` for a published read |
 | `contig_edge` | a genome's record: bases to its contig's nearer end |
@@ -622,6 +622,13 @@ beside its rRNA kept: the rRNA stops short, a divergent stretch or other DNA fol
 `cross_shared` (format 6). It is `unverified` where none of these holds but its
 own-species check is undecided (`own_species_undecided`; `medium` until format 6; until 2026-11-10 every published
 read's, its check not made). Else `high`.
+
+One flag lowers no tier, so that a `high` record can hold it (since 2026-12-23): `its2_in_28s`, an operon with a 5.8S
+and no `ITS2` region, its 28S starting at the 5.8S's end. Its sequence is right, its 28S' start is not: the ITS2 (some
+200 bases) lies in the 28S region, where barrnap's 28S hit reached back over the 5.8S and ITSx did not find both
+spacers. A lineage without an ITS2 (Microsporidia) has the flag too, its 28S starting there in truth. Take the 28S of
+such a record without its first bases (its D1-D2) or find its start again. Of the 2026-11-17 build's operons 1.6% have
+no ITS2 (42,223 of 2,645,832; of EUKARYOME's 7.0%).
 
 An operon's spacers are its ITS1 and ITS2 (`regions`); the intergenic spacer between units is not taken (a unit runs
 from its 18S to its 28S). A 5S in the spacer beside a unit (some fungi's and protists' repeats) is counted in
@@ -677,8 +684,10 @@ its records, KSGP 5.2's README and KSGP 4.5's describing them): what lies beside
   window stands for a kingdom at 97% or more and 2 points above every other, another kingdom by a second genome's hit;
   a piece certain from two windows running or one at 99%, one uncertain window counting where 2 stand for its label's
   kingdom). A chimera of an 18S record is cut to its longest stretch of its own where 500 bases or more stay
-  (`chimera_cut`) unless 5 or more such records share that stretch's start and reference (`chimera_recurrent`); else,
-  and an operon read always, `chimera`. Windows of another kingdom over half of it and none of its own: `mislabel`
+  (`chimera_cut`; since 2026-12-23 no window that another kingdom fits 2 points or more better than its label's counts
+  as its own, whatever its identity: until then a foreign part's stretches 95-97% like its genomes were kept)
+  unless 5 or more such records share that stretch's start and reference (`chimera_recurrent`); else, and an operon
+  read always, `chimera`. Windows of another kingdom over half of it and none of its own: `mislabel`
   (KSGP 4.5's relabel rule); over less (a conserved stretch of a lineage without a genome relative), or one uncertain
   window: `chimera_weak`; a label's kingdom a placeholder whose windows stand for one kingdom: no flag (`unplaced` in
   `audit.tsv`).
@@ -690,10 +699,11 @@ its records, KSGP 5.2's README and KSGP 4.5's describing them): what lies beside
   or more under its weaker part; cut to the part of its own genus (else family) where that holds 500 bases or more
   (`chimera_cut`), else `chimera`; where the parts' genera meet or are unnamed, `chimera_weak`.
 The read's ends and flanks are audited with its regions, by the published batches (the process stage's array tasks,
-across their nodes; WORK/published/regions.4.tsv), the window screen's first pass and UCHIME's parts are searches the
-helper nodes share (`--qc_helpers`; WORK/qc/audit_window_screen, audit_uchime), the rest runs on the final node. Each
-published record then gets the checks every record has (the own-species check against the genomes' records, the part
-screen, the SSU model, ...).
+across their nodes; WORK/published/regions.4.tsv; a read barrnap failed on, or without a line there, is left out and
+counted in the log, since 2026-12-23 never taken as an 18S of its whole length), the window screen's first pass and
+UCHIME's parts are searches the helper nodes share (`--qc_helpers`; WORK/qc/audit_window_screen, audit_uchime), the
+rest runs on the final node. Each published record then gets the checks every record has (the own-species check
+against the genomes' records, the part screen, the SSU model, ...).
 
 - `audit.tsv` (format 7): one row a published record and finding: `record`, `check` (`ends`: its ends' and flanks'
   cuts; `window`: the window screen; `uchime`: UCHIME), `call` (the cuts' whys; `chimera`, `mislabel`, `weak`,
@@ -1041,7 +1051,7 @@ finished package, into a folder of its own (benchmarks/README.md). A benchmark w
 |---|---|
 | `completeness.tsv` | species' genome: its BUSCOs Single, Duplicated, Fragmented, Missing, `complete` (Single and Duplicated over the BUSCOs searched, Missing included; species without an assembly left out; a genome of a dropped `tier`, whose copies the package leaves out, has every BUSCO Missing and `complete` 0: its own share is `complete_expected`), its copies' confidence tiers, its assembly's level, size and contigs, its rRNA counts |
 | `orthodb.tsv` | BUSCO of a species BUSCO's dataset holds a protein of (since 2026-12-23 not one whose genome's `tier` is dropped: its BUSCOs were all `missed`): Eukore's `status`; `recall` and `precision`, the shares of OrthoDB's protein's 5-mers in the call's translation and the reverse; `guided` (`t` where the call's query was that species' own protein); `verdict`: `concordant` (both 0.9 or more), `similar` (both 0.5 or more), `discordant`, `missed`; `held_out_status`, `held_out_query`, `held_out_recall`, `held_out_precision`, `held_out_verdict`: the same for the species' BUSCOs called again without its own proteins (`-` where the build made no such calls); `held_out_place` (`same`: on the package call's contig and overlapping it, `elsewhere`, or `-` where either is not called or the held-out calls predate their places) and `held_out_span` (the two spans' intersection over union); `held_out_rescued` (`t` where the rescue pass made the held-out call) |
-| `resolution.tsv` | marker (a BUSCO; `BUSCO (all)`; `18S`, each species' best record's; a marker locus; since 2026-11-14 also `ITS` (ITS1 to ITS2) and `28S D1-D2` (the 28S' first 900 bases) of each species' best whole operon, and `COX1`, `rbcL` and `matK`, its longest whole coding sequence; since 2026-12-23 no ITS or 28S of a record labelled above species) and `shared_rank` (the rank a copy shares with its nearest copy of another species: `genus` .. `phylum`, `none`; `all`; `unmatched`: none 70% identical): `copies`, those `under_97` and `under_99` identical, the identity's quantiles (`q05` .. `q95`) |
+| `resolution.tsv` | marker (a BUSCO; `BUSCO (all)`; `18S`, each species' best record's; a marker locus; since 2026-11-14 also `ITS` (ITS1 to ITS2) and `28S D1-D2` (the 28S' first 900 bases) of each species' best whole operon, and `COX1`, `rbcL` and `matK`, its longest whole coding sequence; since 2026-12-23 no ITS or 28S of a record labelled above species, no 28S of one flagged `its2_in_28s`) and `shared_rank` (the rank a copy shares with its nearest copy of another species: `genus` .. `phylum`, `none`; `all`; `unmatched`: none 70% identical): `copies`, those `under_97` and `under_99` identical, the identity's quantiles (`q05` .. `q95`) |
 | `resolution_hist.tsv` | (since 2026-11-12) `resolution.tsv`'s identities themselves: per marker, the copy's species' group (`supergroup`, since 2026-11-15: each copy counted once, in its group's rows; a table before has no such column), `shared_rank` and step of 0.5 points (`identity`: the step's lower bound; `-` for `unmatched`), the `copies`; benchmarks/ works the identity that parts two ranks out of it, of all species and of each group's (`thresholds.tsv`) |
 | `rrna.tsv` | rRNA source and kind: records, median length, records holding each region, a whole 28S, an 18S intron, each confidence tier |
 | `labels.tsv` | supergroup (and `all`) and reference: its species by how they were named (`taxid`, `species`, `synonym`, `genus`, `upward`, `none`: `species.tsv`'s `<reference>_match`) |
@@ -1258,7 +1268,9 @@ them). `genomes.tsv`'s
   Since 2026-12-23, still format 10 (no package was built with it before): the manifest's `inputs.tools` and
   `inputs.keep_poor_genomes`; `taxonomy/` holds `rrna/prokaryote_ssu.tsv`'s taxa too; `benchmarks/`'s ITS and 28S D1-D2
   resolution without the records labelled above species, its `orthodb.tsv`, `markers.tsv` and `annotation.tsv`
-  without the genomes of a dropped tier.
+  without the genomes of a dropped tier; `rrna/records.tsv`'s flag `its2_in_28s`, which lowers no tier (the ITS2 in
+  the 28S region; such a record has no 28S D1-D2 in the resolution); a chimera cut without its foreign part's variable
+  stretches; reads labelled Eukaryota or Opisthokonta alone another clade's for no fungus or animal beside them.
 - 2026-11-10, no new format (optional): `reference_screen.tsv` and the manifest's `inputs.references.MIDORI2.screen`
   (and `files`), where the build was given MIDORI2 files; `species.tsv`'s `midori2` no longer names a species by a
   record the screen drops. MIDORI2's later header layout (GB273's: a tab, every NCBI rank as `rank_Name_taxid`) is

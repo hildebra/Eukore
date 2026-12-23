@@ -714,6 +714,8 @@ class QcTest(unittest.TestCase):
         self.assertTrue(qc.apart(self.ncbi, 4932, 40410))  # Ascomycota, Basidiomycota
         self.assertFalse(qc.apart(self.ncbi, 4932, 28985))  # one family
         self.assertFalse(qc.apart(self.ncbi, 4932, 5476))  # one class, two families: not apart at the class
+        # a taxon above the other's parts from it nowhere (since 2026-12-23: Eukaryota was another group's)
+        self.assertFalse(qc.apart(self.ncbi, 4932, 2759) or qc.apart(self.ncbi, 2759, 4932))
 
         class Stub:  # protists of two genera, no other rank, in Stramenopiles (two) and Alveolata (one)
             merged = {}

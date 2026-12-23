@@ -521,6 +521,7 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(audit.parse_audit(audit.audit_text(got["EUK_X"])), (36, 1536, ["5':vector NGB1"], [], (0, 0)))
         self.assertIsNone(audit.parse_audit("0|1|2||"))
         self.assertIsNone(audit.parse_audit("1|0|1536||"))  # an audit of AUDIT_RECORD 1: made again
+        self.assertIsNone(audit.parse_audit(audit.audit_text(got["EUK_X"])[:-1]))  # cut by a killed run: a ValueError
         seq, row, trim = audit.apply("EUK_X", read, dict(source="EUKARYOME", regions_list=[("18S", 36, 1536)]),
                                      got["EUK_X"])
         self.assertEqual((len(seq), row["regions_list"], row["trimmed"], trim["start"]),
@@ -570,13 +571,18 @@ class ChimeraTest(unittest.TestCase):
         queries = {"chimera": (mutate(rng, a[:1000] + b[1000:], 0.002), "Ascomycota"),
                    "mislabel": (mutate(rng, b, 0.002), "Ascomycota"),
                    "clean": (mutate(rng, a, 0.002), "Ascomycota"),
-                   "placeholder": (mutate(rng, b, 0.002), None)}
+                   "placeholder": (mutate(rng, b, 0.002), None),
+                   "variable": (a[:700] + mutate(rng, b[700:1200], 0.04) + b[1200:], "Ascomycota")}
         with tempfile.TemporaryDirectory() as tmp:
             calls = chimeras.window_screen(queries, refs, shutil.which("minimap2"), 2, tmp)
         self.assertEqual({q: c[0] for q, c in calls.items()},
-                         {"chimera": "chimera", "mislabel": "mislabel", "placeholder": "unplaced"})
+                         {"chimera": "chimera", "mislabel": "mislabel", "placeholder": "unplaced",
+                          "variable": "chimera"})
         keep = calls["chimera"][1]  # its own part: the Ascomycota stretch
         self.assertTrue(keep[0] == 0 and 900 <= keep[1] <= 1050, keep)
+        # its foreign part's variable stretch, 96% like the Chordata, cut too (since 2026-12-23: kept to its end)
+        keep = calls["variable"][1]
+        self.assertTrue(keep[0] == 0 and 500 <= keep[1] <= 750, keep)
 
     @unittest.skipUnless(shutil.which("vsearch"), "no vsearch")
     def test_uchime(self):

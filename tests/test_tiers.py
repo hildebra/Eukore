@@ -143,6 +143,9 @@ class TiersTest(unittest.TestCase):
         self.assertEqual(benchmarks.region_span(r, "ITS"), (1800, 2400))
         self.assertEqual(benchmarks.region_span(r, "28S D1-D2"), (2400, 3300))
         self.assertIsNone(benchmarks.region_span(dict(regions="18S:0-1800,28S:1900-2500"), "28S D1-D2"))
+        # an ITS2 in the 28S (rrna.its2_in_28s, since 2026-12-23): its first 900 bases no D1-D2
+        self.assertIsNone(benchmarks.region_span(dict(regions="18S:0-1800,ITS1:1800-2000,5.8S:2000-2160,28S:2160-5800"),
+                                                 "28S D1-D2"))
         self.assertIsNone(benchmarks.region_span(dict(regions="-"), "ITS"))
 
     def test_dropped_genome_searched_for_none(self):

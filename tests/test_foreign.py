@@ -198,6 +198,23 @@ class OwnSpeciesTest(unittest.TestCase):
         # class, order or family to tell whose it is: undecided, not the yeast's
         self.assertEqual({own[f"EUK_a{i}"][0] for i in range(40)} | {own["EUK_b"][0]}, {"-"})
 
+    def test_a_read_labelled_above_the_groups_tells_nothing(self):
+        # since 2026-12-23: a read EUKARYOME labels Eukaryota alone (2759) was another group's than every fungus: a
+        # genome whose order's other 18S are far from its own was that read's beside it (f), and the read the fungus'
+        rng = self.rng
+        lone, agaric = mutate(self.yeast, 0.15, rng), mutate(self.yeast, 0.15, rng)
+        records = [genome(1, CRYPTO, lone), genome(7, TREMELLA, mutate(self.yeast, 0.15, rng)),
+                   genome(2, YEAST, mutate(agaric, 0.002, rng)), genome(3, PARADOXUS, mutate(self.yeast, 0.01, rng)),
+                   genome(4, LACTIS, mutate(self.yeast, 0.03, rng)), genome(5, AGARIC, agaric),
+                   genome(6, AGARIC2, mutate(agaric, 0.01, rng)),
+                   read("EUK_lone", 2759, mutate(lone, 0.01, rng)), read("EUK_agaric", 2759, agaric)]
+        with tempfile.TemporaryDirectory() as tmp:
+            own = rrna.own_species(records, taxonomy(tmp), fx.vsearch(tmp))
+        self.assertEqual(own["GCA_100000001.1_18S_1"], ("-", None))
+        self.assertEqual((own["EUK_lone"], own["EUK_agaric"]), (("-", None), ("-", None)))
+        # a contaminant (the agaric's 18S in a yeast's genome) is none the less for the read beside it
+        self.assertEqual(own["GCA_100000002.1_18S_1"], ("f", AGARIC))
+
     def test_an_18s_with_an_intron_is_searched_as_its_exons_and_its_span(self):
         # B7: a 300-base intron in a yeast's 18S (vsearch counts its bases as a gap's): its relative's 18S is 99%
         # like its exons; until 2026-11-10 the span was searched, no relative found

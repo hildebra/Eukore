@@ -75,6 +75,9 @@ class ScreenTest(unittest.TestCase):
                                     ("ITS2", 2150, 2400), ("28S", 2400, 4000)])
         self.assertEqual({k: len(v) for k, v in got.items()},
                          {"18S": 1800, "junction": 700, "28S 5'": 800, "28S 3'": 800})
+        # an ITS2 in its 28S (since 2026-12-23): no 5' half of a 28S
+        got = screen.parts_of(seq, [("18S", 0, 1800), ("ITS1", 1800, 2000), ("5.8S", 2000, 2150), ("28S", 2150, 4000)])
+        self.assertEqual({k: len(v) for k, v in got.items()}, {"18S": 1800, "junction": 450, "28S 3'": 925})
         self.assertEqual(list(screen.parts_of("A" * 1000, None)), ["18S"])
         self.assertEqual(screen.parts_of("A" * 100, None), {})
 
@@ -137,6 +140,13 @@ class ScreenTest(unittest.TestCase):
             rows = [(n, s, dict(r, source="genome", kind="rDNA")) for n, s, r in records[:-1] + array]
             own = rrna.own_species(rows, ncbi, fx.vsearch(tmp))
             self.assertEqual({own[n][0] for n, _s, _r in array}, {"t"})  # (verdict, cross) since 2026-11-09
+            # reads labelled Eukaryota alone (2759), a yeast's and a Candida's: no kingdom of theirs to be another's
+            # than (since 2026-12-23: each `18S:kingdom`, the fungi beside it another kingdom's)
+            reads = [(f"EUK_{g}", records[i][1][:1000], dict(accession="-", taxid=2759, species_taxid=2759,
+                                                             regions_list=[("18S", 0, 1000)]))
+                     for g, i in (("sacch", 0), ("cand", len(records) - 2))]
+            flags, _counts = screen.screen(records + reads, ncbi, fx.vsearch(tmp))
+            self.assertEqual(set(flags), {"mosaic"})
 
     def test_published_reads_checked_against_the_genomes(self):
         # since 2026-11-10 EUKARYOME's and ROD's records get the own-species check too (until then none: a misnamed

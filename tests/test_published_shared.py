@@ -175,6 +175,17 @@ BARRNAP = """#!/bin/sh
 echo "$$" >> "$(dirname "$0")/calls.txt"
 echo '##gff-version 3'
 """
+AUDIT = eukore_build.audit_mod.audit_text((0, 200, [], ["no_rrna"], (0, 0)))  # a 200-base read's without rRNA
+
+
+class Threads(concurrent.futures.ThreadPoolExecutor):
+    """util.process_pool's stand-in: no processes started (seconds a run)."""
+    def __init__(self, workers):
+        super().__init__(workers)
+        self.size = workers
+
+
+IN_THREADS = mock.patch.object(eukore_build.util, "process_pool", Threads)
 
 
 class SharedBatchesTest(unittest.TestCase):
@@ -231,8 +242,9 @@ class SharedBatchesTest(unittest.TestCase):
 
         def other_run():  # its batch annotated, its lines and its done mark written, its claim removed
             time.sleep(0.3)
-            with open(os.path.join(self.folder, eukore_build.PUBLISHED_REGIONS[:-4] + ".othernode-123.tsv"), "w") as fh:
-                fh.writelines(f"{n}\t-\tf\t+\t{eukore_build.read_digest(s)}\n" for n, s, _t in self.batches[0][1])
+            with open(os.path.join(self.folder, eukore_build.published_file()[:-4] + ".othernode-123.tsv"), "w") as fh:
+                fh.writelines(f"{n}\t-\tf\t+\t{eukore_build.read_digest(s)}\t{AUDIT}\n"
+                              for n, s, _t in self.batches[0][1])
             with open(os.path.join(self.folder, "done.othernode-123.txt"), "w") as fh:
                 fh.write(first + "\n")
             os.remove(other)
@@ -252,7 +264,68 @@ class SharedBatchesTest(unittest.TestCase):
         self.claim(self.batches[1][0], age=3600)
         known, unread = eukore_build.annotate_published(self.opts, self.reads, None, wait=True)
         self.assertEqual((len(known), unread, self.calls()), (5, set(), 3))
-        self.assertEqual(eukore_build.published_done(self.folder), {k for k, _b in self.batches})
+        self.assertEqual(eukore_build.published_done(self.folder), {k: 1 for k, _b in self.batches})
+
+    def lines(self, change):
+        """The regions files' lines rewritten, each by change (None: gone)."""
+        for name in os.listdir(self.folder):
+            if name.startswith("regions."):
+                with open(os.path.join(self.folder, name)) as fh:
+                    kept = [change(line) for line in fh]
+                with open(os.path.join(self.folder, name), "w", newline="\n") as fh:
+                    fh.writelines(line for line in kept if line)
+
+    @IN_THREADS
+    def test_a_done_batch_without_a_line_is_not_done(self):
+        # since 2026-12-23: a done batch's read whose line was lost or cut went into the package as an 18S of its whole
+        # length, on the strand it came in, in this package and in every later one
+        eukore_build.annotate_published(self.opts, self.reads, None)
+        lost, cut = self.batches[0][1][0][0], self.batches[2][1][0][0]
+        path = os.path.join(self.folder, next(n for n in os.listdir(self.folder) if n.startswith("regions.")))
+
+        def damage():  # one read's line lost, the other's the file's last, killed within its audit's last number
+            with open(path) as fh:
+                lines = sorted((s for s in fh if not s.startswith(lost + "\t")), key=lambda s: s.startswith(cut + "\t"))
+            with open(path, "w", newline="\n") as fh:
+                fh.write("".join(lines)[:-1])  # a whole line but for its end
+        damage()
+        known, unread = eukore_build.annotate_published(self.opts, self.reads, None)
+        self.assertEqual((len(known), unread, self.calls()), (5, set(), 3 + 2))
+        self.assertEqual({known[n][4].split("|")[0] for n in (lost, cut)}, {AUDIT.split("|")[0]})
+        self.assertEqual(eukore_build.published_done(self.folder)[self.batches[0][0]], 2)
+        # still without a line after their batches (written nowhere): left out, said; never a default 18S
+        damage()
+        said, whole = [], eukore_build._annotate_batch
+        with mock.patch.object(eukore_build, "say", said.append), \
+                mock.patch.object(eukore_build, "_annotate_batch", lambda *args: ({}, whole(*args)[1])):
+            known, unread = eukore_build.annotate_published(self.opts, self.reads, None)
+        self.assertEqual((len(known), unread), (3, {lost, cut}))
+        self.assertIn("2 reads left out of this package", said[-1])
+
+    @IN_THREADS
+    def test_an_older_audit_is_made_again_alone(self):
+        # since 2026-12-23: a read audited by an older AUDIT_RECORD was audited by each package stage, in one process
+        # and kept nowhere; its regions (ITSx, most of the time) stay, its batch shared as any other
+        eukore_build.annotate_published(self.opts, self.reads, None)
+        self.lines(lambda s: "\t".join(s.split("\t")[:5] + ["1|0|200||no_rrna\n"]).replace("\t-\tf", "\t18S:0-200\tf"))
+        said = []
+        with mock.patch.object(eukore_build, "say", said.append):
+            known, unread = eukore_build.annotate_published(self.opts, self.reads, None)
+        self.assertIn("published reads: 0 to annotate (barrnap, ITSx), 5 to audit again, 3 batches", said[0])
+        self.assertEqual((len(known), unread, self.calls()), (5, set(), 3))  # barrnap not run again
+        self.assertEqual({(line[0], line[4]) for line in known.values()}, {("18S:0-200", AUDIT.replace("no_rrna", ""))})
+        eukore_build.annotate_published(self.opts, self.reads, None)
+        self.assertEqual({n for n in eukore_build.published_done(self.folder).values()}, {2})  # kept: not made again
+
+    @IN_THREADS
+    def test_regions_without_itsx_not_taken_with_it(self):
+        # since 2026-12-23: a run without ITSx kept barrnap's borders under the name of a run with it
+        eukore_build.annotate_published(self.opts, self.reads, None)
+        with mock.patch.object(eukore_build.shutil, "which", side_effect=lambda t: "/x/" + t):
+            self.assertEqual(eukore_build.published_file(), eukore_build.PUBLISHED_REGIONS)  # those kept stay good
+            self.assertEqual(eukore_build.published_known(self.folder, self.reads), {})
+            self.assertFalse({k for k, _b in self.batches} & {
+                k for k, _b in eukore_build.published_batches(self.reads, None)})
 
     def test_a_failed_batch_left_out(self):
         fx.tool(self.tmp.name, "barrnap", "#!/bin/sh\nexit 3\n")

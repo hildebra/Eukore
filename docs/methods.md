@@ -163,9 +163,12 @@ The 30 loci themselves are EukDetect2's choice among the BUSCOs it kept after it
   ITS2, 28S). A 5S is included only where it lies in the same block. barrnap finds the genes; ITSx sets the
   ITS1/5.8S/ITS2/28S borders, searching the profile sets of the genome's lineage. Where ITSx finds only one end
   of the 5.8S, it still reports both ITS spans, with the other border guessed (a 45-base 5.8S); barrnap's border
-  is used there instead. Sequences titled as a
-  mitochondrion, chloroplast, plastid or apicoplast (since 2026-11-10 also a kinetoplast, maxicircle, minicircle,
-  chromatophore, cyanelle or nucleomorph) are left out: barrnap's eukaryote models call a mitochondrial
+  is used there instead. barrnap's 28S model can reach back over the 5.8S: where ITSx finds the spacers it sets the
+  28S' start behind the ITS2, else the 28S starts at the 5.8S' end, its ITS2 in it (a yeast's by barrnap alone from
+  base 3,015, with ITSx from 3,251), and the record is flagged `its2_in_28s` (since 2026-12-23). Such a record's first
+  28S bases are taken neither for the part screen's 5' half of a 28S nor for the resolution's 28S D1-D2. Sequences
+  titled as a mitochondrion, chloroplast, plastid or apicoplast (since 2026-11-10 also a kinetoplast, maxicircle,
+  minicircle, chromatophore, cyanelle or nucleomorph) are left out: barrnap's eukaryote models call a mitochondrial
   SSU an 18S, and that bacterial-type gene then takes bacterial reads. Organelle rRNA comes from the organelle
   pass below. An SSU on any other contig (a contaminant's 16S, a symbiont's in a transcriptome, an organelle's on a
   contig not titled so) is told by Rfam's prokaryote models scoring it best (`ssu_prokaryote`; the checks below) and,
@@ -699,7 +702,10 @@ Which other outside sequences go into the package, and what checks them (2026-11
   (`rrna.verdict`, since 2026-11-10: not the coding sequences' `qc.verdict`; a lone lineage's 18S is undecided, not
   another clade's, unless 99.5% like another phylum's; its own clade must be 2 points under the other's; measured
   on 4,090 labelled 18S: true 18S of a species without a relative of its class called another clade's, 46 before
-  and 2 after, with no loss of the contaminants caught).
+  and 2 after, with no loss of the contaminants caught). Since 2026-12-23 a read labelled above the groups (Eukaryota,
+  Opisthokonta: EUKARYOME's of a lineage NCBI names none of) is left out of what is weighed for a species below its
+  taxon, and is no other group's itself: until then every fungus and animal was another group's than it, so that a
+  genome's 18S beside such a read could be called another clade's, and the read the genome's.
 - **Relatives under 90% hold nothing** (`qc.verdict`'s `related`, `rrna.RELATED`). Weighing two clades, a copy 99% like
   one family's single genome and 80% like its own family's 18S went to its own family (80 > 0), though at 80% an 18S is
   any eukaryote's. A relative under 90% now counts for neither clade (the BUSCO copies' check unchanged).
@@ -779,7 +785,10 @@ labelled by a species or genus NCBI names.
     recurrent, 8,496 uncertain (one window, or a conserved stretch of a lineage without a genome relative) and 4,978
     under a placeholder kingdom (no flag). Of KSGP 5.2's drops among them it calls (chimera or mislabel) 166 of 1,541
     chimeras (class Q: mostly of two genera of one kingdom, UCHIME's), 8 of 14 another organism's 18S (B), 5 of 13 genus
-    homonyms (C), 6 of 80 of the wrong kingdom (U).
+    homonyms (C), 6 of 80 of the wrong kingdom (U). Since 2026-12-23 a chimera's own part ends where another kingdom's
+    genomes fit 2 points better than its label's, whatever their identity (on made chimeras joined at base 700 whose
+    foreign part began with 500 bases 4% off its genomes: until then kept to base 850-1,050, now to 700). These counts
+    are of before: some of the 392 cut now end shorter, or are flagged where under 500 bases stay.
   - *UCHIME* (KSGP 4.2's rule), on 4,986 random records of the SSU set and 1,004 that KSGP 5.2 dropped as chimeras
     (classes Q and E), against all 555,012 of its nuclear 18S: of the random records 1 confirmed and 4 uncertain; of
     KSGP's chimeras 366 confirmed (224 cut to their own part) and 490 uncertain (their parts' best records of one genus,
@@ -796,9 +805,12 @@ labelled by a species or genus NCBI names.
     asks for never showed. The calibration above (5,763 references) has not been repeated on the build's references.
   - *Across nodes.* A read's ends and flanks are audited with its regions in the published batches, which the process
     stage's array tasks share (WORK/published/regions.4.tsv; the cache's name changed, so every read is annotated
-    again once); the window screen's first pass and UCHIME's parts are searches of qc's protocol (`qc.MapParams`,
-    `qc.UchimeParams`), which the `--qc_helpers` nodes take; the check of the flagged reads and UCHIME's confirmation
-    (a few thousand reads) run on the final node, the confirmation's search shared too.
+    again once). Since 2026-12-23 a batch is done where each of its reads has a whole line with today's audit: reads
+    of an older audit are audited again there, their regions kept (until then by each package stage, in one process,
+    and not kept), and a run without ITSx keeps barrnap's borders apart (regions.4_no_itsx.tsv). The window screen's
+    first pass and UCHIME's parts are searches of qc's protocol (`qc.MapParams`, `qc.UchimeParams`), which the
+    `--qc_helpers` nodes take; the check of the flagged reads and UCHIME's confirmation (a few thousand reads) run on
+    the final node, the confirmation's search shared too.
 - **Labels above the genus** (`rrna.label_taxon`). A label's taxid is its species', else its genus' (as before), else
   the deepest of its family, order, class, phylum and kingdom NCBI names (a EUKARYOME name of a deep lineage by
   `data/eukaryome_names.tsv`'s NCBI name: Straminipila, Stramenopiles), else Eukaryota (a lineage of EUKARYOME's own,
