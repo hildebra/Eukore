@@ -75,7 +75,7 @@ FATES = (("chosen", BLUE[550]), ("chosen, flagged", BLUE[400]), ("model species"
          # an isolate-named species dropped as another's twin (since 2026-12-09, eukore/dropped.py: FATE)
          ("dropped: an isolate's twin", NONE), ("placeholder", NONE),
          ("hybrid", NONE), ("not a species", NONE), ("not in the taxdump", NONE), ("no download", NONE))
-MIN_READS_LABEL = "3 or more, 1% or more of those placed,"  # eukore/reads.py's MIN_READS, MIN_SHARE
+MIN_READS_LABEL = "3 or more, 1% or more of those placed,"  # eukore_bench/reads.py's MIN_READS, MIN_SHARE
 DETECT_MODES = (("in", "species, its species in the reference", SERIES[0]),
                 ("held_out", "genus, its species held out", BLUE[250]),
                 ("novel", "class, its order held out", SERIES[2]))

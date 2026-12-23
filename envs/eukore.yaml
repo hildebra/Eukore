@@ -14,14 +14,14 @@ dependencies:
   - itsx                 # ITS1/5.8S/ITS2/28S borders (the build refuses an incomplete ITSx_db)
   - vsearch              # the checks across species and the part screen
   - infernal             # cmalign: the 18S variable regions; cmsearch: each 18S's SSU model (eukore/regions.py)
-  - minimap2             # the read benchmark's aligner (eukore/reads.py); tools/rdna_depth.py's
+  - minimap2             # the read benchmark's aligner (benchmarks/eukore_bench/reads.py); tools/rdna_depth.py's
   - fasttree             # benchmarks/: the tree of the BUSCO proteins (eukore_bench/tree.py; `eukore.sh benchmark`)
-  - curl                 # the downloads (eukore/util.py fetch_file: ~3x Python.s urllib)
+  - curl                 # the downloads (eukore/util.py fetch_file: ~3x Python's urllib)
   - isa-l                # igzip: the downloads' gzip checks, ~3.5x Python's (eukore/util.py)
   - p7zip                # EUKARYOME's 7z archive
   - openpyxl             # EUKARYOME's compromised-quality ids (xlsx)
   - ncbi-fcs-gx          # optional: FCS-GX (run_gx) with --fcs_gx_db, on a node of ~512 GB
-  - matplotlib-base      # eukore/figures.py: the benchmarks' figures, drawn by the package stage
+  - matplotlib-base      # benchmarks/eukore_bench/figures.py: the figures of the benchmarks
   - numpy                # eukore/metadata.py: the genomes' base and tetranucleotide counts
   - scipy                # eukore/markers.py: the marker members' contamination check (sparse 5-mer counts)
   - sourmash>=4.8        # optional: each genome's sketch before the prune (metadata/sketches.zip)

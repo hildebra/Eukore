@@ -914,7 +914,7 @@ there; one without a row was not.
 | `note` | why that one is kept, and a word on `cross_genus` and `hybrid_or_polyploid` pairs; since format 9 `kept by its group (species_groups.tsv)` where the two are of one group of `species_groups.tsv`, `keep` then that group's kept species |
 
 - `species_dropped.tsv` (format 9, since 2026-12-09; `eukore/dropped.py`,
-  [methods.md](methods.md#species-left-out-crossed-species-and-isolate-twins-since-2026-12-09)): the species the package
+  [methods.md](methods.md#species-left-out-crossed-species-and-isolate-twins)): the species the package
   leaves out, a row each, and why. A crossed species is left out of every source (the genome set: NCBI's, the model
   species', EukProt's, TOGA2's, the TSA's; the rRNA records; the organelle genes); an isolate twin is dropped in the
   checks across species, after its copies were searched, with its rRNA records, organelle genes, further assemblies and
