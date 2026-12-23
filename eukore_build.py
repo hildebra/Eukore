@@ -1475,7 +1475,9 @@ def backfill_pass(opts, job_map, settings):
     """The done genomes' steps a tool missing at their run left out (genomes.backfill: tiara's classes, the rRNA,
     a dataset species' clade hold-out), made now the tool is here (since 2026-11-08: never). Run by schedule (since
     2026-11-10: a pool of -j whatever the genomes' sizes): a clade hold-out is a call of the whole genome, with a
-    genome run's memory, the other steps take a worker's alone."""
+    genome run's memory, the other steps take a worker's alone. A genome another build holds is left out by it: the
+    last run (not --genomes_only) waits for its claim to end and looks again (since 2026-12-23: the claims of tasks
+    killed at their time limit read as live for minutes, and those genomes went without these steps)."""
     with genomes.cached_summaries():
         genomes.prefetch(opts.work, job_map)
         needs = {a: genomes.backfill_needs(j, settings) for a, j in sorted(job_map.items())
@@ -1494,6 +1496,11 @@ def backfill_pass(opts, job_map, settings):
             failed.append((acc, why))
         progress.step(1, failed=bool(why))
     say(f"  backfill: {dict(made)} made, {len(failed)} failed{' (e.g. ' + str(failed[:2]) + ')' if failed else ''}")
+    held = {} if opts.genomes_only else {j["accession"]: j for j, _s in todo if genomes.claim_live(
+        genomes.claim_path(opts.work, j["accession"]))}
+    if held:
+        others_end(opts, held)
+        backfill_pass(opts, held, settings)
 
 
 def backfill_one(item):
@@ -2671,8 +2678,9 @@ def _main(argv, held):
     p.add_argument("--keep_gb", type=float,
                    help="the genomes kept in OUT/genomes (--genomes) by the package stage, GB, cut back to it before "
                         "the package is written (so that genomes.tsv says which are kept; the build may hold more "
-                        "while it works); with it, a superseded assembly's and the intraspecific panel's genome files "
-                        "are deleted once done too (default: no genome file deleted; until 2026-11-08 1000)")
+                        "while it works), the rRNA donors' and the intraspecific panel's with the rest; with it, a "
+                        "superseded assembly's genome file is deleted once the new one is done too (default: no genome "
+                        "file deleted; until 2026-11-08 1000)")
     p.add_argument("--loci", help="call only these BUSCOs (a file, one per line or a loci table's first column; "
                                   "default: every BUSCO of the dataset)")
     p.add_argument("--species", help="a partial build (a trial run): only the species inside these NCBI taxids' clades, "
@@ -2848,7 +2856,7 @@ def _main(argv, held):
                    help="the package stage's vsearch checks across species shared with other nodes (since "
                         "2026-11-11): the loci's inputs written to WORK/qc/, then this command run (e.g. 'bash "
                         "tools/eukore.sh qc': a SLURM array of helpers, each running python3 -m eukore.qc helper "
-                        "WORK/qc); its last line of output, a job ID, is cancelled once all loci are searched. "
+                        "WORK/qc); its last line of output, a job ID, is cancelled at the package stage's end. "
                         "Without it, this node searches them all (each search kept in WORK/qc/ all the same)")
     p.add_argument("--qc_tasks", type=int, default=0, metavar="N",
                    help="the helpers --qc_helpers starts (tools/eukore.sh: QC_TASKS; since 2026-11-13): the rRNA "

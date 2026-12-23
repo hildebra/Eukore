@@ -1171,9 +1171,13 @@ class ChainTest(unittest.TestCase):
             self.assertEqual(sizes, {"hold_out": 3e9, "tiara": 0})
             yield "hold_out", ["held_out_genus"], None
             yield "tiara", ["tiara"], "rRNA extraction failed: x"
-        opts = types.SimpleNamespace(work="WORK", genomes="GENOMES")
+        opts = types.SimpleNamespace(work="WORK", genomes="GENOMES", genomes_only=False)
+        live = set()
         with mock.patch.object(eukore_build, "say") as said, \
                 mock.patch.object(eukore_build, "progress_of", return_value=Steps()), \
+                mock.patch.object(eukore_build, "others_end", side_effect=lambda _o, _h: live.clear()) as ended, \
+                mock.patch.object(eukore_build.genomes, "claim_live",
+                                  side_effect=lambda p: any(a in os.path.basename(p) for a in live)), \
                 mock.patch.object(eukore_build.genomes, "is_done", side_effect=lambda _w, a: a != "not_done"), \
                 mock.patch.object(eukore_build.genomes, "backfill_needs",
                                   side_effect=lambda j, _s: needs[j["accession"]]), \
@@ -1182,6 +1186,17 @@ class ChainTest(unittest.TestCase):
             self.assertEqual(schedule.call_count, 1)
             self.assertIn("{'held_out_genus': 1, 'tiara': 1} made, 1 failed", said.call_args_list[-1].args[0])
             self.assertLess(eukore_build.run_memory(0), eukore_build.run_memory(3e9) / 5)
+            ended.assert_not_called()
+            # a killed task's claim, live for some minutes yet: left out by the pool, so waited for and made by a
+            # second look at that genome alone (since 2026-12-23); an array's task leaves it to the last run
+            for only, looks in ((True, [["hold_out", "tiara"]]), (False, [["hold_out", "tiara"], ["tiara"]])):
+                live.add("tiara")
+                seen = []
+                schedule.side_effect = lambda _o, todo, *_a, **_k: seen.append(sorted(
+                    j["accession"] for j, _s in todo)) or iter(())
+                opts.genomes_only = only
+                eukore_build.backfill_pass(opts, jobs, {})
+                self.assertEqual((seen, ended.call_count), (looks, len(looks) - 1))
             schedule.reset_mock()
             needs["hold_out"] = needs["tiara"] = []
             eukore_build.backfill_pass(opts, jobs, {})  # nothing left out: no pool
