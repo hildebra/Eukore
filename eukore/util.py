@@ -834,14 +834,17 @@ def process_pool(workers, method=None):
     workers are ended, not waited for, and the tools they started with them (_end_workers). This process'
     idle compression threads ended first (bgzf_quiet; since 2026-11-10).
     method: how workers start (multiprocessing's; None: Python's default, fork on Linux until 3.14, forkserver
-    since). Fork is not asked for: a fork copies every lock another thread of this process held at that moment, never
-    let go of in the worker (why 3.14 left it), and the build runs threads (downloads, run locks' heartbeats, the
-    release's, the compression threads); its builds on 3.14 ran their pools by forkserver already. Since 2026-11-11
+    since). Never by a fork of a process with other threads (since 2026-12-23: forkserver there, where Python's default
+    is fork): it copies every lock another thread held at that moment, never let go of in the worker (why 3.14 left
+    it), and the build runs threads (downloads, run locks' heartbeats, the rRNA checks', each with pools of its own):
+    on Python 3.12 the rRNA checks hung so. Since 2026-11-11
     each worker is given this process' environment, temporary folder (--scratch) and compression threads as they are
     now (_parents_state): a forked worker had them by the fork, but a forkserver's is forked from its server, made at
     the first pool with the environment of then and its own temporary folder and threads, a spawned one from
     nothing."""
     bgzf_quiet()
+    if method is None and multiprocessing.get_start_method() == "fork" and threading.active_count() > 1:
+        method = "forkserver"
     pool = concurrent.futures.ProcessPoolExecutor(
         max(1, workers), mp_context=multiprocessing.get_context(method), initializer=_parents_state,
         initargs=(dict(os.environ), tempfile.tempdir, _BGZF_POOL["threads"]))

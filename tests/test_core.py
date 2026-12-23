@@ -293,6 +293,20 @@ class ProgressTest(unittest.TestCase):
             with util.process_pool(2) as pool:
                 list(util.unordered(pool, _killed, [1, 2, 3], poll=0.05))
 
+    def test_a_process_with_threads_is_not_forked(self):
+        # since 2026-12-23: a worker forked while another thread held a lock (another pool's) waited for it for ever
+        import threading  # noqa: PLC0415
+        end = threading.Event()
+        other = threading.Thread(target=end.wait)
+        other.start()
+        try:
+            with fx.forks_watched() as seen, util.process_pool(2) as pool:
+                self.assertEqual(sorted(util.unordered(pool, _slow, [1, 2], poll=0.05)), [2, 4])
+        finally:
+            end.set()
+            other.join()
+        self.assertEqual(seen, [])
+
     def test_results_in_their_order(self):
         # util.ordered (since 2026-11-10, the package's reading of the done genomes): the items' order whatever the
         # workers' speeds, in this process for one worker; a task's error raised to the caller, the collector on again
