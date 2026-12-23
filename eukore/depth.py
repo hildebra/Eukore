@@ -42,6 +42,7 @@ import collections
 import gzip
 import io
 import json
+import math
 import os
 import re
 import statistics
@@ -381,7 +382,7 @@ def thinning(spots, read_length, max_bases, thin_max_bases=THIN_MAX_BASES):
     file_bases = spots * read_length
     if not spots or file_bases > thin_max_bases or file_bases <= max_bases:
         return 1
-    return max(1, int(file_bases // max_bases))
+    return math.ceil(file_bases / max_bases)  # up: down, the bases wanted are reached before the file's end
 
 
 def take_reads(stream, out, max_reads, max_bases, spots=0, thin_max_bases=THIN_MAX_BASES):

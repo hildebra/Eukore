@@ -226,6 +226,11 @@ class ReadsTest(unittest.TestCase):
         got = dp.take_reads(io.BytesIO(gzip.compress(b"".join(records))), out, 99, 1000, spots=50)
         self.assertEqual(got, (10, 1000, 5))
         self.assertEqual(out.getvalue(), b"".join(records[::5]))
+        # 3.9 times the bases wanted: every 4th read, to the file's end (every 3rd: the wanted ones by its 28th)
+        out = io.BytesIO()
+        self.assertEqual(dp.take_reads(io.BytesIO(gzip.compress(b"".join(records[:39]))), out, 99, 1000, spots=39),
+                         (10, 1000, 4))
+        self.assertEqual(out.getvalue(), b"".join(records[:39:4]))
         # a file over thin_max_bases: its first reads
         self.assertEqual(dp.take_reads(io.BytesIO(gzip.compress(b"".join(records))), io.BytesIO(), 99, 1000,
                                        spots=50, thin_max_bases=4000), (10, 1000, 1))

@@ -418,6 +418,15 @@ def missing(folder, sourmash=None, names=None):
     return out
 
 
+def described(folder):
+    """The accession of the assembly file a done genome's STATS were measured from (their `fetched`), or None."""
+    from . import store  # noqa: PLC0415
+    try:
+        return json.loads(store.text(folder, STATS) or "{}").get("fetched")
+    except ValueError:
+        return None
+
+
 def describe(path, folder, accession, fetched=None, sourmash=None, want=None):
     """A genome's metadata into folder (want: of STATS and SKETCH, default both; SKETCH only where sourmash is
     given), sourmash's sketch made beside the scan -> why it failed, or None. The file's MD5 comes from the scan's own
@@ -509,6 +518,16 @@ def _gz_table(path, columns, rows):
 ANNOTATION_NAMES = {"veupathdb": "VEuPathDB", "ensembl": "Ensembl", "toga2": "TOGA2"}
 
 
+def url_of(fetched, job, rows):
+    """The URL a genome's file was fetched from: the plan's, or where the plan takes another assembly's file since
+    (genomes.assembly_of) that of NCBI's tables (rows: ncbi_rows'), `-` where they do not list it."""
+    from .placement import genome_url  # noqa: PLC0415
+    job = job or {}
+    if fetched == job.get("fetch", fetched):
+        return job.get("url") or "-"
+    return genome_url(dict(ftp=rows.get(fetched, {}).get("ftp_path"))) or "-"
+
+
 def genome_source(row, job=None):
     """The database a genome was downloaded from (since 2026-11-07): `NCBI RefSeq` or `NCBI GenBank` (by the
     accession fetched), `TOGA2 (<who assembled it>)`, `EukProt` (a species without an assembly: EukDetect2's records
@@ -585,7 +604,7 @@ def write(part, genomes, work, tables=(), jobs=None):
                 n_sketches += 1
             g, job = genomes[acc], jobs.get(acc)
             row = dict(stats or {}, accession=acc, fetched=g.get("fetched") or acc,
-                       genome_source=genome_source(g, job), genome_url=(job or {}).get("url") or "-",
+                       genome_source=genome_source(g, job), genome_url=url_of(fetched[acc], job, rows),
                        annotation_source=annotation_source(work, g, job),
                        sketch="t" if sketched else "f")
             listed.append(row)

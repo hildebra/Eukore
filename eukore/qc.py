@@ -13,8 +13,9 @@ Each a column of busco/copies.tsv; a copy failing one is kept and flagged, so th
   locus elsewhere and not this sequence is not its owner; where neither tells, the copy is undecided and keeps its
   partner (`cross`: the package's cross_shared flag). A genome with CROSS_MIN copies or more found another clade's of
   one partner phylum (a contaminated genome) has its undecided copies shared with that phylum called f too.
-- same_as: the copy is SAME_ID identical to copies of other species: the lowest common ancestor of them all
-  (EukDetect's collapse of copies 99% identical across species: a reader may give their reads to that taxon), else -.
+- same_as: the copy is SAME_ID identical to copies of other species: the lowest common ancestor of those among its
+  first 32 hits (SEARCH_LIMITS), else - (EukDetect's collapse of copies 99% identical across species: a reader may
+  give their reads to that taxon).
 - length: a copy's protein against its relatives' (its vsearch hits of other species, LENGTH_RELATIVES or more: their
   median, RELATIVE_RANGE), else its locus' (the median of LOCUS_MIN copies or more, LOCUS_RANGE): short or long, else
   ok. Until 2026-11-09 the bottom and top 5% of its locus (EukDetect dropped them), a tenth of every locus flagged
@@ -303,8 +304,8 @@ def check(copies, species_of, ncbi, vsearch=None, threads=1, protein_length=None
             rows_of, held = passed(set(), rows=not drop, held=True)
             pairs["identities"] = species_pairs.from_check(held, species_of)
             # species dropped on their pairs (since 2026-12-09: dropped.twins, the isolate twins), after the
-            # searches: their copies left out of the lengths, the verdicts and the pairs, as if never searched (a
-            # search's hits among the others are the same)
+            # searches: their copies left out of the lengths, the verdicts and the pairs, as if never searched, but
+            # for a copy whose first 32 hits (SEARCH_LIMITS) held so many of them that its others are too few or none
             gone = {int(s) for s in drop(pairs)} if drop else set()
             pairs["dropped"] = gone
             if drop:  # the copies' results without them (a second pass, its tasks reading their hits again)
@@ -911,9 +912,14 @@ def searched_loci(todo, vsearch, threads, folder, helpers=None, progress=None, p
     found = dict(zip(loci, util.threaded(lambda locus: read_hits(folder, base[locus], params), loci))) if read \
         else {locus: base[locus] for locus in loci}
     keep = set(base.values())
-    for path in glob.glob(os.path.join(folder, "*")) + glob.glob(os.path.join(folder, ".*.claim")):
+    for path in [p for end in ("*", ".*.claim", ".*.partial") for p in glob.glob(os.path.join(folder, end))]:
         name = os.path.basename(path).lstrip(".")
-        if name.endswith(".partial") or os.path.isdir(path):  # a helper's file being written: its own
+        if name.endswith(".partial"):  # a helper's file being written: its own, but a killed one's (since 2026-12-23)
+            with contextlib.suppress(OSError):  # renamed or removed meanwhile
+                if time.time() - os.path.getmtime(path) >= util.PARTIAL_STALE:
+                    os.remove(path)
+            continue
+        if os.path.isdir(path):
             continue
         # without prune (since 2026-11-15: the benchmarks' several searches, one after another in one folder, each
         # removed the one before, every one searched again by a rerun) another search's hits stay

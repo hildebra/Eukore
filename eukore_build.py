@@ -440,7 +440,8 @@ def describe_pass(opts, job_map):
             if not j.get("path") and genomes.is_done(opts.work, acc) \
                     and metadata_mod.missing(folder, sourmash, genomes.names_of(opts.work, acc)) \
                     and os.path.isfile(path):
-                todo.append((acc, path, opts.work, j.get("fetch", acc), sourmash))
+                fetched = genomes.file_assembly(path, j, genomes.done_summary(opts.work, acc))
+                todo.append((acc, path, opts.work, fetched, sourmash))
     if not todo:
         return 0, 0
     say(f"assembly metadata: {len(todo)} genomes to describe" + ("" if sourmash else " (no sourmash: no sketches)"))
@@ -1914,16 +1915,19 @@ def genomes_to_fetch(opts, job_map, extras, donors, loci):
         genomes.prefetch(opts.work, everyone)
         missing = {a for a, j in everyone.items() if j["url"] and not j.get("path")
                    and not util.exists(genomes.genome_file(opts.genomes, a))}
-        done = {a for a in missing if genomes.is_done(opts.work, a, loci)}
+        # and those here of another assembly than the plan takes now (its RefSeq copy listed since), for a run again
+        other = {a for a, j in everyone.items() if a not in missing and j["url"] and not j.get("path")
+                 and genomes.other_file(opts.work, j, opts.genomes)}
+        done = {a for a in missing | other if genomes.is_done(opts.work, a, loci)}
         # a done genome no longer here is fetched again where better gene models than its run took are there
         # (genomes.better_annotation): the process stage runs it again with them
         again = {a for a in done if a in job_map and genomes.better_annotation(opts.work, job_map[a])}
         # and a done genome of an older genome record (since 2026-11-09): run again by this one, unless --reversion
         stale = {a for a in done if genomes.record_stale(opts.work, a)} - again
-        todo = [everyone[a] for a in sorted(missing) if a not in done or a in again or a in stale]
+        todo = [everyone[a] for a in sorted(missing | other) if a not in done or a in again or a in stale]
         todo += [j for a, j in sorted(donors.items()) if a not in everyone and j["url"]
                  and not util.exists(genomes.genome_file(opts.genomes, a)) and not genomes.donor_done(opts.work, a)]
-    counts = dict(genomes=len(everyone), here=len(everyone) - len(missing), pruned=len(done - again - stale))
+    counts = dict(genomes=len(everyone), here=len(everyone) - len(missing), pruned=len(done - again - stale - other))
     return todo, again, stale, counts
 
 
@@ -2056,7 +2060,7 @@ def extras_of(opts, src_dir, ncbi, job_map, assemblies):
         return {}
     refseq_rows = sources.read_assemblies(tables(src_dir, "refseq", opts.groups))
     extras = genomes.intraspecific_jobs(ncbi, assemblies, refseq_rows, job_map, genomes.read_panel(),
-                                        opts.intraspecific, opts.inside)
+                                        opts.intraspecific, opts.inside, genomes.read_unavailable(opts.work))
     if extras:
         say(f"intraspecific panel: {len(extras)} further assemblies of "
             f"{len({j['species_taxid'] for j in extras.values()})} species (--intraspecific {opts.intraspecific})")
@@ -2149,15 +2153,18 @@ def panel_read(opts, extras):
     return intraspecific_mod.collect(opts.work, extras, os.path.join(opts.work, "organelle"))
 
 
-def panel_genomes(genomes_, extras, whole):
+def panel_genomes(genomes_, extras, whole, rows):
     """genomes_ (package.collect's {accession: row}) given the panel's further assemblies with copies (whole) as
-    genomes.tsv lists them: source intraspecific, representative f (a row there updated in place) -> genomes_."""
+    genomes.tsv lists them: source intraspecific, representative f (a row there updated in place) -> genomes_. rows:
+    their copies' (intraspecific.collect's), whose contigs tell which assembly was called (genomes.assembly_of)."""
+    contig = {r["accession"]: r["contig"] for r in rows}
     for acc, job in extras.items():
         if acc in whole:
             genomes_.setdefault(acc, dict(accession=acc, species_taxid=job["species_taxid"], taxid=job["taxid"],
                                           organism=job.get("organism", "")))
             genomes_[acc].update(source="intraspecific", representative="f", loci=len(whole[acc]),
-                                 fetched=job.get("fetch", acc), gencode=job.get("gencode", 1))
+                                 fetched=genomes.assembly_of(acc, contig.get(acc, ""), job.get("fetch", acc)),
+                                 gencode=job.get("gencode", 1))
     return genomes_
 
 
@@ -2198,7 +2205,7 @@ def intraspecific_writer(opts, ncbi, extras, collected, records, organelle, vsea
     species_of = dict(reps, **{a: int(j["species_taxid"]) for a, j in extras.items()})
     gap = intraspecific_mod.barcode_gap(panel, rep_markers, markers, species_of, inter, others, ncbi, vsearch,
                                         opts.threads, {sp: groups_mod.group_of(ncbi, sp) for sp in panel})
-    panel_genomes(collected["genomes"], extras, whole)
+    panel_genomes(collected["genomes"], extras, whole, rows)
     say(f"intraspecific: {len(whole)} further assemblies of {len(panel)} species, {len(gap)} barcode gaps")
     return functools.partial(intraspecific_mod.write, rows=rows, whole=whole, rrna_out=rrna_out, org_out=org_out,
                              gap_rows=gap)
@@ -3472,8 +3479,9 @@ def _main(argv, held):
             whole = read[2] if read else {}
             view = {a: dict(g) if a in whole else g for a, g in collected["genomes"].items()}
             try:
-                return read, SketchJob.start(opts, sketch_inputs(opts, binary, panel_genomes(view, panel_jobs, whole),
-                                                                 collected.get("dropped", ()), screen_state))
+                listed = panel_genomes(view, panel_jobs, whole, read[0] if read else ())
+                return read, SketchJob.start(opts, sketch_inputs(opts, binary, listed, collected.get("dropped", ()),
+                                                                 screen_state))
             except Exception as e:  # noqa: BLE001  the sketch made in this job, as without --protal_job
                 say(f"WARNING: the sketch job was not submitted ({type(e).__name__}: {e}): protal's sketch made in "
                     "this job, after its other steps")
@@ -3509,7 +3517,15 @@ def _main(argv, held):
                   "queries": {"digest": queries_of(opts)[1] if queries_of(opts)[0] else None,
                               "genomes": dict(collections.Counter(
                                   g.get("_queries", "-") for g in collected["genomes"].values()
-                                  if g.get("representative") == "t"))}}
+                                  if g.get("representative") == "t"))},
+                  # since 2026-12-23: the tools this stage finds, each its version (null: none, its steps skipped), and
+                  # whether the poor genomes' copies are in
+                  "tools": package.tool_versions(dict(
+                      {t: t for t in ("barrnap", "nhmmer", "ITSx", "cmalign", "cmsearch", "vsearch", "hmmalign",
+                                      "esl-translate", "diamond")},
+                      minimap2=opts.minimap2, miniprot=opts.miniprot, hmmsearch=opts.hmmsearch,
+                      sourmash=sourmash_of(opts), tiara=None if opts.no_tiara else opts.tiara)),
+                  "keep_poor_genomes": bool(opts.keep_poor_genomes)}
         if wanted is not None:
             inputs["partial"] = {"species_clades": sorted(wanted)}  # a trial package: these clades only
         # the same-species merge (since 2026-11-20): its state, thresholds and rows by rule; its table where it ran
@@ -3632,6 +3648,9 @@ def _main(argv, held):
                             metadata=meta, tables=extra_tables, writers=writers, threads=opts.threads, eukaryome=tree,
                             rrna_apart=rrna_apart)
         say(f"Eukore: {out} ({json.dumps(package.read(out)['counts'])})")
+        why = package.check(out)  # its files there, each of its manifest's size (since 2026-12-23)
+        if why:
+            say(f"WARNING: the package is not whole: {why}")
         if pool is not None:  # the benchmarks' searches were the last: the helpers stop (HelperPool)
             pool.close()
         evaluation_bundle(opts, out)  # since 2026-11-12: the run's report and tables, to be looked at elsewhere

@@ -251,6 +251,21 @@ class LociTest(unittest.TestCase):
         got = annotation.read_cds(gff, {"c1": [(1000, 5000)]})
         self.assertEqual(list(got), ["rna-1"])
         self.assertEqual(got["rna-1"]["cds"], [(500, 600), (1200, 1500), (4800, 6000)])
+        # a gene without mRNA lines: its two isoforms, a shared exon in both, are a transcript each (since 2026-12-23);
+        # one whose every CDS line has an ID of its own is one, two of its lines sharing a base (a slip) too
+        with open(gff, "w") as fh:
+            fh.write("c1\tx\tCDS\t1000\t1200\t.\t+\t0\tID=cds-A;Parent=gene-1\n"
+                     "c1\tx\tCDS\t1500\t1600\t.\t+\t0\tID=cds-A;Parent=gene-1\n"
+                     "c1\tx\tCDS\t1000\t1200\t.\t+\t0\tID=cds-B;Parent=gene-1\n"
+                     "c1\tx\tCDS\t1550\t1700\t.\t+\t2\tID=cds-B;Parent=gene-1\n"
+                     "c1\tx\tCDS\t2000\t2200\t.\t+\t0\tID=cds1;Parent=gene-2\n"
+                     "c1\tx\tCDS\t2200\t2300\t.\t+\t0\tID=cds2;Parent=gene-2\n"
+                     "c1\tx\tCDS\t2500\t2600\t.\t+\t1\tID=cds3;Parent=gene-2\n")
+        got = annotation.read_cds(gff, {"c1": [(1000, 5000)]})
+        self.assertEqual({n: t["cds"] for n, t in got.items()}, {
+            "gene-1|cds-A": [(1000, 1200), (1500, 1600)], "gene-1|cds-B": [(1000, 1200), (1550, 1700)],
+            "gene-2": [(2000, 2200), (2200, 2300), (2500, 2600)]})
+        self.assertEqual(got["gene-1|cds-B"]["phase"], {(1000, 1200): 0, (1550, 1700): 2})
 
     def test_a_genome_in_pieces_filtered_over_them_all(self):
         # piece 1's alignment of q scores 900, piece 2's 450 (a weak paralogue, its piece's best): --outs over both

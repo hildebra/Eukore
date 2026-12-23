@@ -7,6 +7,7 @@ build's resume (a cut cache line, a killed run's old package) and a genome's une
     python3 -m unittest discover -s tests -t tests
 """
 
+import gzip
 import os
 import random
 import shutil
@@ -357,13 +358,19 @@ class ResumeTest(unittest.TestCase):
             store.pack(genomes.done_dir(opts.work, "pruned"))
             extras = {"panel_new": dict(accession="panel_new", url="u"), "panel_done": dict(accession="panel_done", url="u")}
             done("panel_done")
+            # here, called from GenBank's file, their RefSeq copies listed since: fetched for a run again alone
+            for acc, record in (("GCA_000000071.1", 1), ("GCA_000000072.1", genomes.GENOME_RECORD)):
+                jobs[acc] = dict(accession=acc, species_taxid=1, url="u", fetch="GCF_" + acc[4:])
+                done(acc, fetched=acc, genome_record=record)
+                with gzip.open(genomes.genome_file(opts.genomes, acc), "wt") as fh:
+                    fh.write(">CM000001.1\nACGT\n")
             donors = {"donor": dict(accession="donor", url="u"), "here": dict(accession="here", url="u")}
             with mock.patch.object(os.path, "isfile", wraps=os.path.isfile) as isfile:
                 todo, again, stale, counts = eukore_build.genomes_to_fetch(opts, jobs, extras, donors, loci)
             self.assertEqual([j["accession"] for j in todo],
-                             ["better", "new", "old_record", "panel_new", "short", "donor"])
-            self.assertEqual((again, stale), ({"better"}, {"old_record"}))
-            self.assertEqual(counts, dict(genomes=10, here=3, pruned=2))
+                             ["GCA_000000071.1", "better", "new", "old_record", "panel_new", "short", "donor"])
+            self.assertEqual((again, stale), ({"better"}, {"old_record", "GCA_000000071.1"}))
+            self.assertEqual(counts, dict(genomes=12, here=5, pruned=2))
             # no genome's file looked for one by one (the folder's listing), only the donor's rrna.tsv
             self.assertEqual([c.args[0] for c in isfile.call_args_list if opts.genomes in c.args[0]], [])
             store.close()

@@ -73,6 +73,9 @@ class PanelTest(unittest.TestCase):
             self.assertNotIn(YEAST, extras)  # the species' genome is not a further one
             self.assertTrue(all(j["why"] == ["intraspecific"] and j["species_taxid"] == 4932 for j in extras.values()))
             self.assertEqual(genomes.intraspecific_jobs(ncbi, gb, [], job_map, {4932: None}, extras=0), {})
+            # one NCBI serves no genome of (WORK/unavailable.tsv) is not asked for in every build (since 2026-12-23)
+            gone = next(iter(extras))
+            self.assertNotIn(gone, genomes.intraspecific_jobs(ncbi, gb, [], job_map, {4932: None}, unavailable={gone}))
             self.assertTrue(genomes.same_sample(dict(biosample="SAMN1"), dict(biosample="samn1")))
             self.assertFalse(genomes.same_sample(dict(strain="na"), dict(strain="na")))
             self.assertIn(4932, genomes.read_panel())

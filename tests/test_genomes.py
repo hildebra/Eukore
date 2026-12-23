@@ -380,6 +380,12 @@ class RunTest(unittest.TestCase):
             open(os.path.join(genomes.donor_dir(work, donor), "rrna.tsv"), "w").close()
             gff = annotation.gff_file(genomes_dir, other, "ensembl")
             open(gff, "w").close()
+            # one whose rRNA extraction failed is kept for the next try (genomes.backfill; since 2026-12-23)
+            summary = genomes.done_summary(work, other)
+            genomes.write_summary(work, other, dict(summary, rrna_failed="barrnap failed"))
+            self.assertIn((other, size, "pending"), genomes.prune(genomes_dir, work, 0, {YEAST}))
+            genomes.write_summary(work, other, summary)
+            shutil.copy(genomes.genome_file(genomes_dir, other), genomes.genome_file(genomes_dir, donor))
             kept = genomes.prune(genomes_dir, work, size, set(), {YEAST})
             self.assertEqual(sorted(kept), sorted([(YEAST, size, "kept"), (other, size, "deleted"),
                                                    (donor, size, "deleted")]))
@@ -518,8 +524,110 @@ class RunTest(unittest.TestCase):
             self.assertEqual(models["1at2759"], "ensembl")
             compared = {r["locus"]: r for r in fx.read_tsv(os.path.join(done, annotation.TABLE))}
             self.assertEqual((compared["1at2759"]["source"], compared["1at2759"]["transcript"]), ("ensembl", "t1"))
+            # Ensembl's beside it, NCBI's fetch failed (nothing noted): NCBI's is still to be asked (since 2026-12-23)
+            both = dict(other, annotated=True)
+            for noted, better in ((set(), "ncbi"), ({"ncbi"}, None)):
+                annotation.note_none(genomes_dir, YEAST, noted)
+                self.assertEqual(genomes.run((both, settings))[1]["annotation_none"], sorted(noted))
+                self.assertEqual(genomes.better_annotation(work, both), better)
             self.assertTrue(os.path.isfile(ann))  # kept: a run again takes it, not run again for it
             self.assertFalse(genomes.rerun_for_annotation(work, other, genomes_dir, False))
+
+    def test_a_genome_whose_refseq_copy_is_listed_since(self):
+        # since 2026-12-23 a genome says which copy it was called from, GenBank's or RefSeq's, by its sequences' names
+        # (until then the plan's), and a run again on the other one keeps nothing of the first
+        with tempfile.TemporaryDirectory() as tmp:
+            ncbi = ncbi_mod.Ncbi(fx.taxdump(os.path.join(tmp, "taxdump.tar.gz")))
+            root = fx.odb_world(tmp)
+            odb = odb_mod.Odb(root, fx.LOCI)
+            seq, gff, _spans = fx.genome()
+            work, genomes_dir, calls = os.path.join(tmp, "work"), os.path.join(tmp, "genomes"), []
+            os.makedirs(genomes_dir)
+
+            def rrna(_path, _job, out):
+                calls.append(1)
+                with open(os.path.join(out, "rrna.tsv"), "w") as fh:
+                    fh.write("kind\n")
+                return {}
+            settings = dict(work=work, genomes=genomes_dir, hmmsearch=fx.hmmsearch(tmp), threads=1, staged_only=True,
+                            odb=root, loci=fx.LOCI, hmm_db=odb.hmm_db(os.path.join(tmp, "loci.hmm")),
+                            odb_lineages=odb_mod.species_lineages(odb, ncbi), tiara=None, rrna=rrna)
+
+            def fetched(contig):  # the genome's file, its sequence named so
+                with gzip.open(genomes.genome_file(genomes_dir, YEAST), "wt") as fh:
+                    fh.write(f">{contig} x\n{seq}\n")
+                settings["miniprot"] = fx.miniprot(tmp, gff.replace("c1\t", contig + "\t"))
+            tables = [fx.assembly_table(os.path.join(tmp, "genbank_fungi.txt"), fx.GENBANK),
+                      fx.assembly_table(os.path.join(tmp, "refseq_fungi.txt"), fx.REFSEQ)]
+            gb, rs = (sources.read_assemblies([t]) for t in tables)
+            refseq = "GCF_000146045.2"
+            old, new = genomes.jobs(ncbi, gb)[YEAST], dict(genomes.jobs(ncbi, gb, rs)[YEAST], annotated=True)
+            self.assertEqual((old["fetch"], new["fetch"]), (YEAST, refseq))
+            folder = genomes.done_dir(work, YEAST)
+
+            def made():
+                with open(os.path.join(folder, metadata.STATS)) as fh:
+                    stats = json.load(fh)
+                return genomes.done_summary(work, YEAST)["fetched"], stats["fetched"], len(calls)
+
+            def packaged(job):
+                got = package.collect(ncbi, {YEAST: job}, gb, work)["genomes"]
+                metadata.write(os.path.join(tmp, "part"), got, work, tables, {YEAST: job})
+                (row,) = [r for r in package.read_table(os.path.join(tmp, "part"), "metadata/assembly.tsv.gz")
+                          if r["accession"] == YEAST]
+                return got[YEAST]["fetched"], row["genome_source"], row["genome_url"]
+            fetched("CM000001.1")  # before the RefSeq copy was listed: the run and the package say GenBank's
+            self.assertIsNone(genomes.run((new, settings))[2])
+            self.assertEqual(made(), (YEAST, YEAST, 1))
+            # its gene models wait for its file
+            self.assertEqual(packaged(new), (YEAST, "NCBI GenBank", old["url"]))
+            self.assertTrue(genomes.other_file(work, new, genomes_dir))
+            with gzip.open(annotation.gff_file(genomes_dir, YEAST), "wt") as fh:
+                fh.write("NC_000001.1\tx\tCDS\t1\t3\t.\t+\t0\tID=cds-1;Parent=t1\n")
+            self.assertEqual(genomes.better_annotation(work, new), "ncbi")
+            self.assertFalse(genomes.rerun_for_annotation(work, new, genomes_dir, False))
+            # a done.json of before, which took the plan's: its contigs' name tells
+            genomes.write_summary(work, YEAST, dict(genomes.done_summary(work, YEAST), fetched=refseq))
+            self.assertEqual(packaged(new), (YEAST, "NCBI GenBank", old["url"]))
+            # its file here: a rerun for its gene models makes the rRNA and the metadata again too, then keeps them
+            fetched("NC_000001.1")
+            self.assertFalse(genomes.other_file(work, new, genomes_dir))
+            self.assertTrue(genomes.rerun_for_annotation(work, new, genomes_dir, False))
+            for _run in range(2):
+                self.assertIsNone(genomes.run((dict(new, rerun="annotation"), settings))[2])
+                self.assertEqual(made(), (refseq, refseq, 2))
+                # metadata of the other file, which such a rerun kept until then: measured again
+                store.put(folder, {metadata.STATS: json.dumps({"fetched": YEAST}).encode()})
+            self.assertIsNone(genomes.run((dict(new, rerun="annotation"), settings))[2])
+            self.assertEqual(made(), (refseq, refseq, 2))
+            self.assertEqual(packaged(new), (refseq, "NCBI RefSeq", new["url"]))
+
+    def test_a_frameshift_of_an_annotation_is_no_intron(self):
+        # since 2026-12-23 the package reads a gap of a few bases in a kept model's CDS as a frameshift (introns.mended)
+        with tempfile.TemporaryDirectory() as work:
+            folder = genomes.done_dir(work, YEAST)
+            os.makedirs(folder)
+            row = dict.fromkeys(genomes.LOCI_COLUMNS, "-") | dict(
+                locus="1at2759", status="Single", contig="c1", contig_length=99, start=11, end=30, exons=2)
+            feats = [("exon", 0, 7), ("intron", 7, 8), ("exon", 8, 20)]
+            for name, alt in (("", ""), ("alternates_", "1\t")):
+                with open(os.path.join(folder, f"{name}features.tsv"), "w") as fh:
+                    fh.write("locus\t" + ("alt\t" if alt else "") + "kind\tstart\tend\n"
+                             + "".join(f"1at2759\t{alt}{k}\t{s}\t{e}\n" for k, s, e in feats))
+            for name, first in (("loci.tsv", {}), ("alternates.tsv", {"alt": 1})):
+                with open(os.path.join(folder, name), "w") as fh:
+                    r = first | row | dict(protein_length=6)
+                    fh.write("\t".join(r) + "\n" + "\t".join(map(str, r.values())) + "\n")
+            for name, copy in (("copies.fna", "1at2759"), ("alternates.fna", "1at2759|1")):
+                with open(os.path.join(folder, name), "w") as fh:
+                    fh.write(f">{copy}\nATGAAACGAAGGGTTTCTAA\n")
+            genomes.write_summary(work, YEAST, {"accession": YEAST})
+            ((copy, cds, _protein, found),) = package.genome_part((work, YEAST, 1))["copies"]
+            self.assertEqual((copy["exons"], cds, found), ("1", "ATGAAACAAGGGTTTCTAA", []))
+            whole = [("exon", 0, 20), ("frameshift", 7, 8)]
+            self.assertEqual([(f["kind"], f["start"], f["end"]) for f in package.genome_features(work, YEAST)], whole)
+            (alt,) = package.done_alternates(work, YEAST)
+            self.assertEqual((alt["features"], package.copy_row(alt, YEAST, None, 0)["exons"]), (whole, "1"))
 
 
 class FcsTest(unittest.TestCase):
@@ -706,6 +814,15 @@ class LineageChoiceTest(unittest.TestCase):
             self.assertEqual(collected["genomes"]["Y"]["genome_record"], genomes.GENOME_RECORD)
             self.assertEqual((collected["genomes"]["Y"]["foreign_copies"], collected["genomes"]["A"]["foreign_copies"]),
                              (0, 0))
+            # a transcriptome's copies its isoforms (dup_identity): Single, the copy taken by lineage too (since
+            # 2026-12-23: Duplicated again)
+            folder = genomes.done_dir(work, "Y")
+            text = store.text(folder, "loci.tsv").replace("\t-\tclean", "\t99.0\tclean")
+            store.put(folder, {"loci.tsv": text.encode()})
+            jobs["Y"]["why"] = ["tsa"]
+            row = next(r for r in package.collect(ncbi, jobs, [], work, fx.vsearch(tmp), 1)["copy_rows"]
+                       if r["accession"] == "Y")
+            self.assertEqual((row["choice"], row["status"], row["dup_identity"]), ("lineage", "Single", "99.0"))
 
 
 class ConfidenceTest(unittest.TestCase):

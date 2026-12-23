@@ -941,6 +941,20 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(counts["rrna_ranks"]["family"], {"medium": 1})
             self.assertEqual(manifest["inputs"]["eukaryome_taxonomy"]["version"], "2.1")
 
+    def test_the_tools_versions(self):
+        # since 2026-12-23 the manifest's inputs.tools: a version said by --version (vsearch's on stderr, a DOI on
+        # stdout), by the help alone (Infernal's: no --version), by neither, and a tool not found or turned off
+        with tempfile.TemporaryDirectory() as tmp:
+            sh = "#!/bin/sh\n"
+            commands = {name: fx.tool(tmp, name, sh + text) for name, text in (
+                ("vsearch", "echo 'doi: 10.7717/peerj.2584'; echo 'vsearch v2.32.0_linux_x86_64, 6 cores' >&2\n"),
+                ("cmsearch", '[ "$1" = -h ] || { echo "Failed to parse 1.5"; exit 1; }\n'
+                             'echo "# cmsearch :: search"; echo "# INFERNAL 1.1.5 (Sep 2023)"\n'),
+                ("tiara", '[ "$1" = -h ] || exit 2\necho "usage: tiara [-p cutoff, 0.65]"\n'))}
+            self.assertEqual(package.tool_versions(dict(commands, cmalign=os.path.join(tmp, "none"), ITSx=None)),
+                             {"vsearch": "2.32.0_linux_x86_64", "cmsearch": "1.1.5", "tiara": "unknown",
+                              "cmalign": None, "ITSx": None})
+
     def test_a_prokaryote_ssu_set_apart(self):
         # since 2026-11-19 an 18S a bacterial or archaeal SSU model scores best (ssu_prokaryote) is no species'
         # record: rrna/prokaryote_ssu.*, not rrna/records.*, no species row of its own, counted in the manifest
@@ -972,6 +986,8 @@ class PackageTest(unittest.TestCase):
                              ["GCA_2.1_18S_1", "GCA_3.1_18S_1"])
             # S. paradoxus, known by the bacterium's SSU alone, is no species of the package
             self.assertEqual({r["taxid"] for r in package.read_table(out, "species.tsv")}, {"4932"})
+            # but its taxid is the package's taxonomy's (since 2026-12-23)
+            self.assertIn("27291", {r["taxid"] for r in package.read_table(out, "taxonomy/nodes.tsv")})
             with open(os.path.join(out, "manifest.json")) as fh:
                 manifest = json.load(fh)
             self.assertEqual((manifest["counts"]["rrna_records"], manifest["counts"]["rrna_prokaryote_ssu"]), (1, 2))

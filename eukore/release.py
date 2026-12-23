@@ -390,12 +390,13 @@ def stats(folder):
     (is_bundle) too: its marker categories are then _bundle_categories', and the stats say so (`bundle`)."""
     manifest = package.read(folder) or {}
     species_rows = list(package.read_table(folder, "species.tsv"))
-    genomes = {}
+    genomes, species_of = {}, {}  # species_of: of every genome with copies, a merged one too (since 2026-12-23)
     for acc, fetched, source, sp, rep in _rows(folder, "genomes.tsv", ("accession", "fetched", "source",
                                                                        "species_taxid", "representative")):
         if rep == "t":
             genomes[acc] = dict(accession=acc, fetched=fetched, source=source, species_taxid=sp)
-    species_of = {acc: g["species_taxid"] for acc, g in genomes.items()}
+        if package.holds_copies(dict(representative=rep, source=source)):
+            species_of[acc] = sp
     by_group = collections.defaultdict(lambda: collections.defaultdict(collections.Counter))
     alone_of = {"organelle": "organelle genes only", "rrna": "rRNA records only"}
     for r in species_rows:

@@ -143,7 +143,11 @@ class RunReport(unittest.TestCase):
              "with_operon", "with_organelle"),
             [(g, 1000, 60, 120, "0.98", "0.8", 170, 40, 960) for g in ("Metazoa", "all")])
         write(os.path.join(pkg, "manifest.json"), json.dumps(dict(
-            inputs=dict(references={"PR2": {"version": "5.1.1", "species": 40891}}),
+            inputs=dict(references={"PR2": {"version": "5.1.1", "species": 40891}}, markers={"md5": "x"}, tsa=None,
+                        ncbi_quality={}, genomes_not_done=0, keep_poor_genomes=False,
+                        sources={"EUKARYOME": "2.1", "ROD": None}, prokaryote_contigs={"contigs": 1, "markers": None},
+                        species_merge={"state": "off (--no_species_merge)"},
+                        tools={"vsearch": "2.32.0", "cmsearch": None, "cmalign": None}),
             counts=dict(species=60, species_rrna_only=120, species_organelle_only=820,
                         labels={"pr2": {"species": 110, "genus": 300, "-": 590},
                                 "silva": {"-": 1000}}))))
@@ -152,6 +156,12 @@ class RunReport(unittest.TestCase):
         run_report.report_inputs(rep, pkg)
         text = rep.text("t")
         self.assertIn("SILVA names none of the species", text)
+        # since 2026-12-23: every input the manifest says is none, the tools not found, the merge not made
+        self.assertIn("none of the manifest's inputs tsa, ncbi_quality, sources.ROD, prokaryote_contigs.markers: ",
+                      text)
+        self.assertIn("no cmsearch, cmalign (manifest inputs.tools)", text)
+        self.assertIn("same-species merge: off (--no_species_merge)", text)
+        self.assertIn("**medium**: 4 inputs missing or old", text)
         self.assertNotIn("PR2 names none", text)  # 590 unnamed of its 1,000, over the 180 with a genome or rRNA
         self.assertIn("Metazoa (60 of 1000 with a genome; 120 of rRNA records alone, 820 of organelle genes alone)",
                       text)

@@ -2,7 +2,7 @@
 """Tests of the process and package stages' speed and resume fixes (2026-11-08): stretches of a genome read alone, the
 rRNA seeds in one pass, FCS-GX on a transcriptome's windows, genomes claimed by one build at a time, steps a missing tool
 left out made later, the cmalign cache kept as it goes and without failures, copies held compressed, the organelle
-molecules the metadata scan kept, the fetch stage's note of genomes without an annotation.
+molecules the metadata scan kept.
 
     python3 -m unittest discover -s tests -t tests
 """
@@ -18,7 +18,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from eukore import annotation, genomes, intraspecific, organelle, package, placement, regions, rrna  # noqa: E402
+from eukore import genomes, intraspecific, organelle, package, placement, regions, rrna  # noqa: E402
 import fixtures as fx  # noqa: E402
 
 
@@ -148,6 +148,12 @@ class ClaimTest(unittest.TestCase):
             with open(path, "w") as fh:
                 fh.write(f"{__import__('socket').gethostname()}\t999999999\n")
             self.assertFalse(genomes.claim_live(path))
+            # its number another process' by now (a live one's, the claim untouched): taken over too (2026-12-23)
+            with open(path, "w") as fh:
+                fh.write(f"{__import__('socket').gethostname()}\t{os.getpid()}\n")
+            self.assertTrue(genomes.claim_live(path))
+            os.utime(path, (old, old))
+            self.assertFalse(genomes.claim_live(path))
 
 
 TIARA = """#!/bin/sh
@@ -251,15 +257,6 @@ class SmallTest(unittest.TestCase):
                 fh.write(">m1 mitochondrion\nacgt\nACGT\n>p1 plastid\nGG\n")
             self.assertEqual(organelle.saved_molecules(path), [("m1", "mitochondrion", "ACGTACGT"), ("p1", "plastid",
                                                                                                     "GG")])
-
-    def test_none_noted_for_every_source(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            job = dict(accession="GCA_1.1", url="https://x/GCA_1.1_a_genomic.fna.gz", annotated=None)
-            self.assertFalse(annotation.none_noted(tmp, job))
-            annotation.note_none(tmp, "GCA_1.1", ["ncbi"])
-            self.assertTrue(annotation.none_noted(tmp, job))
-            # a source named since (an index, a VEuPathDB key): asked again
-            self.assertFalse(annotation.none_noted(tmp, dict(job, annotations=[("ensembl", "https://e/x.gff3.gz")])))
 
     def test_barcode_gap_without_vsearch_is_not_measured(self):
         seqs = {"A1": {"18S": "ACGT" * 50}, "A2": {"18S": "ACGT" * 49 + "TTTT"}}

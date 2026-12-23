@@ -68,6 +68,15 @@ COMPLETENESS_COLUMNS = ("accession", "species_taxid", "name", "supergroup", "sou
                         "medium", "low", "rrna_18s", "rdna_units", "rdna_complete",
                         "expected_loci", "complete_expected", "tier")  # the last three since 2026-11-14 (tiers.py)
 KEPT_TIERS = ("genome", "draft", "transcriptome", "-")  # the tiers whose copies the package holds (tiers.DROPPED not)
+
+
+def copies_kept(row):
+    """Whether a genome's row (genomes.tsv's, completeness.tsv's) is of a tier whose copies the package holds: a dropped
+    genome's calls are none, not missed (since 2026-12-23 in orthodb.tsv, markers.tsv and annotation.tsv too: of the
+    2026-11-17 build's 1,079 BUSCOs missed against OrthoDB, 401 were six dropped genomes')."""
+    return row.get("tier", "-") in KEPT_TIERS
+
+
 ORTHODB_COLUMNS = ("accession", "species_taxid", "name", "supergroup", "locus", "status", "odb_proteins",
                    "odb_length", "protein_length", "recall", "precision", "guided", "verdict")
 HELD_COLUMNS = ("held_out_status", "held_out_query", "held_out_recall", "held_out_precision", "held_out_verdict",
@@ -422,12 +431,17 @@ def confidence_rank(r):
     return TIERS.index(r["confidence"]) if r.get("confidence") in TIERS else len(TIERS)
 
 
+def above_species(r):
+    """Whether a records.tsv row is labelled by its genus or above (EUKARYOME's; since format 7 up to Eukaryota): no
+    species' record (taken for one, it is the nearest "other species" of the species inside it)."""
+    return r.get("label_from", "").endswith(("_genus", "_upward"))
+
+
 def ssu_choice(r):
     """best_ssu's look at a records.tsv row -> (its key, its 18S span), or None: the most confident, then a genome's,
-    then one of SSU_TYPICAL bases or fewer, then the longest 18S of SSU_MIN bases or more. A record labelled by its
-    genus alone (EUKARYOME's) is no species' (until 2026-11-06 the genus was a "species", the nearest of its own)."""
-    # a record labelled by its genus or above (format 7: EUKARYOME's, labelled at their family too)
-    if r.get("label_from", "").endswith(("_genus", "_upward")):
+    then one of SSU_TYPICAL bases or fewer, then the longest 18S of SSU_MIN bases or more; none of a record labelled
+    above species."""
+    if above_species(r):
         return None
     if r["kind"] == "18S":
         span = (0, int(r["length"]))
@@ -482,8 +496,9 @@ def region_span(r, region):
 
 def region_choice(r, region):
     """A records.tsv row's look as a species' record of a region (region_span) -> (its key, its span), or None: a
-    whole operon's (rDNA), the most confident, then a genome's, then the longest span."""
-    if r.get("label_from") == "eukaryome_genus" or r["kind"] != "rDNA":
+    whole operon's (rDNA), the most confident, then a genome's, then the longest span; none of a record labelled above
+    species (until 2026-12-23 those above a genus were taken: a read labelled Fungi was a yeast's nearest species)."""
+    if above_species(r) or r["kind"] != "rDNA":
         return None
     span = region_span(r, region)
     if not span or span[1] - span[0] < REGION_MIN[region]:
@@ -602,7 +617,8 @@ def marker_rows(folder, ncbi, marker_folder):
     for name, seq in read_fasta(os.path.join(marker_folder, "refseq_db.faa.gz")):
         marker, taxid, acc = name.split("_", 2)
         refs[(marker, ncbi.species_of(int(taxid)))][acc] = seq
-    genomes = {r["accession"]: r for r in rows_of(os.path.join(folder, "genomes.tsv")) if r["representative"] == "t"}
+    genomes = {r["accession"]: r for r in rows_of(os.path.join(folder, "genomes.tsv"))
+               if r["representative"] == "t" and copies_kept(r)}
     calls = {(r["locus"], r["accession"]): r for r in rows_of(path)}
     loci_ = [r["locus"] for r in rows_of(os.path.join(folder, "markers", "loci.tsv"))]
     out = []
@@ -923,7 +939,7 @@ def annotation_rows(work, genomes, species, distance):
     from . import annotation as ann  # noqa: PLC0415
     from .genomes import done_dir  # noqa: PLC0415
     out = []
-    accs = sorted(genomes)
+    accs = sorted(a for a, g in genomes.items() if copies_kept(g))
     read = functools.partial(store.members, wanted=(ann.TABLE,))
     for acc, got in zip(accs, util.threaded(read, [done_dir(work, acc) for acc in accs])):
         g = genomes[acc]
@@ -1208,7 +1224,7 @@ def run(folder, ncbi, odb_folder=None, vsearch=None, threads=1, work=None, neare
         models = odb_species(odb, ncbi, set(species_of.values()))
     else:
         summary["left_out"]["orthodb"] = "no BUSCO dataset (--odb)"
-    compared = {a for a, sp in species_of.items() if sp in models}
+    compared = {a for a, sp in species_of.items() if sp in models and copies_kept(genomes[a])}
     search = vsearch and nearest is None  # the BUSCOs searched here: a package measured after its build
     if not vsearch:
         summary["left_out"]["resolution"] = "no vsearch"
@@ -1242,7 +1258,7 @@ def run(folder, ncbi, odb_folder=None, vsearch=None, threads=1, work=None, neare
         write(out, "completeness.tsv", COMPLETENESS_COLUMNS, rows)
         # the figures of the genomes whose copies the package holds (since 2026-11-14: a poor or partial genome's are
         # left out, tiers.py), and against each group's expected BUSCOs too
-        kept = [r for r in rows if r.get("tier", "-") in KEPT_TIERS]
+        kept = [r for r in rows if copies_kept(r)]
         by_group, by_group_expected = collections.defaultdict(list), collections.defaultdict(list)
         for r in kept:
             by_group[r["supergroup"]].append(float(r["complete"]))

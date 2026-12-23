@@ -7,8 +7,10 @@ written with its benchmarks (the build's way: before its manifest), then measure
 """
 
 import gzip
+import importlib.util
 import json
 import os
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -21,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "benchmarks"))  # the benchmarks (since 2026-11-12)
 from eukore import benchmarks, genomes, ncbi as ncbi_mod, odb as odb_mod, package, sources  # noqa: E402
+from eukore_bench import resource  # noqa: E402
 import fixtures as fx  # noqa: E402
 
 YEAST = "GCA_000146045.2"
@@ -60,6 +63,32 @@ class HelpersTest(unittest.TestCase):
         genus = dict(rows[1], record="g", species_taxid="4930", label_from="eukaryome_genus")
         self.assertNotIn("g", benchmarks.best_ssu(rows + [genus]))
 
+    def test_a_dropped_genomes_calls_are_not_missed(self):
+        # since 2026-12-23: the package holds no copy of a poor, partial or contaminated genome, so that UniProt's
+        # protein of its species is no missed marker, and its run's copies are no copies of the package
+        protein = fx.PROTEINS["1at2759"]
+        with tempfile.TemporaryDirectory() as tmp:
+            ncbi = ncbi_mod.Ncbi(fx.taxdump(os.path.join(tmp, "taxdump.tar.gz")))
+            os.makedirs(os.path.join(tmp, "markers", "proteins"))
+            with gzip.open(os.path.join(tmp, "refseq_db.faa.gz"), "wt") as fh:
+                fh.writelines(f">MK1_{sp}_P{sp}\n{protein}\n" for sp in (4932, 5476, 27291))
+            with gzip.open(os.path.join(tmp, "markers", "proteins", "MK1.faa.gz"), "wt") as fh:
+                fh.write(f">A\n{protein}\n")
+            work, tables = os.path.join(tmp, "work"), {
+                "genomes.tsv": "accession\tspecies_taxid\trepresentative\ttier\n"
+                               "A\t4932\tt\tgenome\nB\t5476\tt\tdraft\nC\t27291\tt\tpoor\n",
+                "markers/loci.tsv": "locus\nMK1\n", "markers/copies.tsv": "accession\tlocus\tstatus\nA\tMK1\tSingle\n"}
+            for acc in "ABC":
+                tables[os.path.relpath(os.path.join(genomes.done_dir(work, acc), "annotation.tsv"), tmp)] = "locus\nx\n"
+            for name, text in tables.items():
+                os.makedirs(os.path.dirname(os.path.join(tmp, name)), exist_ok=True)
+                with open(os.path.join(tmp, name), "w") as fh:
+                    fh.write(text)
+            self.assertEqual([(r["accession"], r["verdict"]) for r in benchmarks.marker_rows(tmp, ncbi, tmp)],
+                             [("A", "concordant"), ("B", "missed")])
+            held = {r["accession"]: r for r in package.read_table(tmp, "genomes.tsv")}
+            self.assertEqual([r["accession"] for r in benchmarks.annotation_rows(work, held, {}, {})], ["A", "B"])
+
     def test_other_markers_searched_at_once(self):
         # since 2026-12-09 the markers beyond the BUSCOs are one check's: each its nearest other species as its own
         # check found, each search kept under the name it had; a marker whose record names another species' record
@@ -74,15 +103,18 @@ class HelpersTest(unittest.TestCase):
         regions = "18S:0-1800,ITS1:1800-2000,5.8S:2000-2160,ITS2:2160-2400,28S:2400-3500"
         records = [("r1", "rDNA", 4932, regions, operon), ("r2", "rDNA", 27291, regions, mutated(operon, 200)),
                    ("r3", "rDNA", 28985, regions, mutated(operon, 12)),
-                   ("r4", "18S", 5476, "-", mutated(operon, 15)[:1800])]
+                   ("r4", "18S", 5476, "-", mutated(operon, 15)[:1800]),
+                   ("r5", "rDNA", 4751, regions, operon)]  # labelled Fungi: no species' record (until 2026-12-23 one
+        #                                                    of the ITS and the 28S D1-D2, the yeast's nearest species)
         genes = [("m1", "COX1", 4932, cox1), ("m2", "COX1", 27291, mutated(cox1, 100)), ("r1", "COX1", 28985,
                  mutated(cox1, 10)), ("p1", "rbcL", 4932, cox1)]  # one species' rbcL: not measured
         with tempfile.TemporaryDirectory() as tmp:
             for sub in ("rrna", "organelle"):
                 os.makedirs(os.path.join(tmp, sub))
             with open(os.path.join(tmp, "rrna", "records.tsv"), "w") as fh:
-                fh.write("record\tkind\tspecies_taxid\tregions\tlength\tconfidence\tsource\n")
-                fh.writelines(f"{r}\t{k}\t{sp}\t{reg}\t{len(s)}\thigh\tgenome\n" for r, k, sp, reg, s in records)
+                fh.write("record\tkind\tspecies_taxid\tregions\tlength\tconfidence\tsource\tlabel_from\n")
+                fh.writelines(f"{r}\t{k}\t{sp}\t{reg}\t{len(s)}\thigh\tgenome\t"
+                              f"{'eukaryome_upward' if sp == 4751 else 'assembly'}\n" for r, k, sp, reg, s in records)
             with gzip.open(os.path.join(tmp, "rrna", "records.fna.gz"), "wt") as fh:
                 fh.writelines(f">{r}\n{s}\n" for r, _k, _sp, _reg, s in records)
             with open(os.path.join(tmp, "organelle", "genes.tsv"), "w") as fh:
@@ -98,6 +130,8 @@ class HelpersTest(unittest.TestCase):
                                            groups=groups)
             self.assertEqual(list(got), ["18S", "ITS", "28S D1-D2", "COX1"])
             self.assertEqual((len(got["18S"]), got["18S"][0][0], got["18S"][0][2]), (4, 99.5, "Fungi"))
+            self.assertEqual([(len(got[m]), got[m][0][:2]) for m in ("ITS", "28S D1-D2")],
+                             [(3, (99.5, 5)), (3, (99.6, 5))])  # S. cerevisiae's nearest S. paradoxus
             self.assertEqual([t.split(":")[1] for t in said if "resolution:" in t],
                              [" 18S resolution", " 18S resolution", " ITS resolution", " 28S D1-D2 resolution",
                               " COX1 resolution"])  # the 18S' read and searched; each marker's line
@@ -252,6 +286,16 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(summary["resolution"], manifest["benchmarks"]["resolution"])
             self.assertEqual(summary["orthodb"], manifest["benchmarks"]["orthodb"])
             self.assertFalse(os.path.isfile(os.path.join(again, "stages.tsv")))
+            # the yeast's genome a dropped one (since 2026-12-23): its BUSCOs are not missed, it is not compared
+            poor = shutil.copytree(out, os.path.join(tmp, "poor"))
+            rows = package.read_table(poor, "genomes.tsv")
+            with open(os.path.join(poor, "genomes.tsv"), "w") as fh:
+                fh.write("\t".join(rows[0]) + "\n")
+                fh.writelines("\t".join(dict(r, tier="poor" if r["accession"] == YEAST else r["tier"]).values()) + "\n"
+                              for r in rows)
+            summary = benchmarks.run(poor, ncbi, root, None, 1, work, log=lambda t: 0)
+            self.assertEqual((summary["orthodb"]["species"], summary["orthodb"]["pairs"],
+                              fx.read_tsv(os.path.join(poor, "benchmarks", "orthodb.tsv"))), (0, 0, []))
             # since 2026-11-10: what the package holds per supergroup, the summary as Markdown (named by the package,
             # not by its unfinished folder), the copies whose nearest other species is a congener
             comp = {r["supergroup"]: r for r in table("composition.tsv")}
@@ -306,6 +350,12 @@ class PackageTest(unittest.TestCase):
             self.assertEqual((again["overlap"], again["left_out"]["reads"]),
                              (got["overlap"], "no minimap2 (the benchmarks' environment)"))
             self.assertTrue(os.path.isfile(os.path.join(results, "missing.tsv")))  # databases.py's, since 2026-11-18
+            # the background genomes BENCH lacks are named (since 2026-12-23), here all of them
+            with mock.patch.object(compare.reads, "run", return_value=[]):
+                got = compare.run(out, bench, os.path.join(tmp, "reads"), 1, "minimap2", log=lambda t: None,
+                                  only=("reads",))
+            self.assertEqual(got["left_out"]["read_background"].rpartition(": ")[2].split(", "),
+                             [r[0] for r in compare.reads.background_rows(prep.READ_BACKGROUND)])
             # the evaluation bundle the package stage writes (since 2026-11-12)
             import eukore_build  # noqa: PLC0415
             opts = types.SimpleNamespace(out=os.path.join(tmp, "out"), work=work, genomes=genomes_dir, threads=1)
@@ -318,7 +368,6 @@ class PackageTest(unittest.TestCase):
                 "package/manifest.json", "package/genomes.tsv", "package/benchmarks/summary.json",
                 "package/benchmarks/completeness.tsv")} <= names)
             self.assertTrue(report.startswith("# Eukore run report"))
-            import importlib.util  # noqa: PLC0415
             if importlib.util.find_spec("matplotlib") is None:  # the figures need it; the benchmarks do not
                 return
             from eukore_bench import figures  # noqa: PLC0415
@@ -364,6 +413,87 @@ class FigureTablesTest(unittest.TestCase):
         got = benchmarks.reach_summary(rows)
         self.assertEqual(list(got), ["genus", "class"])
         self.assertEqual(got["class"], dict(genomes=2, loci=20, called=0.9, same_gene=0.9, concordant=0.6))
+
+    @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "no matplotlib (benchmarks/env.yaml)")
+    def test_the_figures_draw_their_tables(self):
+        # since 2026-12-23: what a figure hands to the drawing is its table's, every part of it: labels.png left out
+        # two ways of naming, selection.png two fates, the completeness figures drew genomes the package leaves out,
+        # resolution.png's BUSCOs held its own loci and the 28S
+        from eukore_bench import figures  # noqa: PLC0415
+        bars = []
+
+        def stacked(ax, rows, parts, colors, labels=None):
+            self.assertEqual((len(parts), len(labels or parts)), (len(colors), len(colors)))
+            bars.append({name: {p: n for p, n in counts.items() if n} for name, counts in rows})
+            self.assertTrue(all(set(c) <= set(parts) for c in bars[-1].values()), bars[-1])  # no count undrawn
+            return [figures.matplotlib.patches.Patch(color=c) for c in colors], list(labels or parts)
+
+        def drawn(name, columns, rows, table):
+            benchmarks.write(tmp, table, columns, [dict(dict.fromkeys(columns, 0), **r) for r in rows])
+            return getattr(figures, name)(tmp, tmp, tmp, "png")  # the figure itself: save's stand-in
+
+        def words(ax):
+            return [t.get_text() for t in ax.texts]
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(figures, "stacked", stacked), \
+                mock.patch.object(figures, "save", lambda fig, *_a, **_k: fig):
+            named = dict(taxid=5, species=3, synonym=2, genus=4, upward=5, none=1)
+            fig = drawn("labels", benchmarks.LABEL_COLUMNS,
+                        [dict(named, supergroup=g, reference="MIDORI2") for g in ("Fungi", "all")], "labels.tsv")
+            self.assertEqual((bars.pop(), words(fig.axes[1])), ({"MIDORI2": named}, ["50%"]))
+            drawn("selection", benchmarks.SELECTION_COLUMNS,
+                  [dict(supergroup="Fungi", fate=f, taxa=1) for f in genomes.FATES], "selection.tsv")
+            self.assertEqual(bars.pop(), {f"Fungi ({len(genomes.FATES)})": {f: 1 for f in genomes.FATES}})
+            table = [dict(accession=t, supergroup="Fungi", tier=t, contigs=10, genome_size=10 ** 6, single=n,
+                          complete=n / 10, high=n) for t, n in (("genome", 9), ("draft", 6), ("poor", 1))]
+            fig = drawn("completeness", benchmarks.COMPLETENESS_COLUMNS, table, "completeness.tsv")
+            self.assertEqual(bars.pop(), {"Fungi (2)": {"single": 15}})
+            self.assertEqual((len(fig.axes[1].collections[0].get_offsets()), words(fig.axes[1])),
+                             (2, ["1 genomes too poor to keep not drawn"]))
+            fig = figures.completeness_vs_assembly(tmp, tmp, tmp, "png")
+            self.assertEqual(len(fig.axes[0].collections[0].get_offsets()), 2)
+            figures.confidence(tmp, tmp, tmp, "png")
+            self.assertEqual(bars.pop(), {"BUSCO copies (15)": {"high": 15}})
+            fig = drawn("resolution", benchmarks.RESOLUTION_COLUMNS,
+                        [dict(marker=m, shared_rank="all", copies=10, under_99=n, median="-") for m, n in (
+                            ("1at2759", 4), ("2at2759", 8), ("RPB1", 9), ("28S_D1D2", 2), ("18S", 1),
+                            (benchmarks.ALL_BUSCOS, 6))], "resolution.tsv")
+            self.assertEqual([p.get_height() for p in fig.axes[1].patches], [0.8, 0.4])
+            pair = dict(pair="COI", supergroup="all", species=100, amplified=20, share=0.2, with_sites=40,
+                        share_of_sites=0.5)
+            self.assertEqual(words(drawn("primers", benchmarks.PRIMER_COLUMNS, [pair], "primers.tsv").axes[0]),
+                             ["50%\n20/40"])
+            fig = drawn("breadth_ranks", resource.RANK_COLUMNS,
+                        [dict(supergroup=g, rank="genus", ncbi_named=20, ncbi_genome=10, eukore_genome=10, eukore=12,
+                              eukore_busco=7) for g in ("Fungi", "all")], "breadth_ranks.tsv")
+            self.assertIn("7 (70%)", words(fig.axes[0]))
+            figures.plt.close("all")
+
+    @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "no matplotlib (benchmarks/env.yaml)")
+    def test_the_overview_says_the_packages_own(self):
+        # since 2026-12-23: a new package's overview has its species and format, not the 2026-11-17 build's
+        path = os.path.join(os.path.dirname(HERE), "docs", "figures", "overview.py")
+        counts = dict(species=7, copies=1, rrna_records=1, taxa=1)
+
+        def text(package_format):
+            spec = importlib.util.spec_from_file_location("overview", path)
+            overview = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(overview)
+            with open(os.path.join(tmp, "manifest.json"), "w") as fh:
+                json.dump({"format": package_format, "eukore": "0.2.11", "counts": counts}, fh)
+            overview.manifest_counts(tmp)
+            _w, *rows = overview.panel_b_content(overview.NUMBERS)
+            boxes = [b for _x, _w, column, _f in overview.panel_a_content(overview.NUMBERS) for b in column]
+            return " ".join(line for b in boxes + sum(rows, []) for line, *_rest in b.lines)
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "species.tsv"), "w") as fh:
+                fh.write("taxid\tsource\n1\tncbi\n2\tncbi\n3\tmodel\n4\ttoga2\n5\ttsa\n6\torganelle\n7\tno_assembly\n")
+            new, old = text(10), text(7)
+        for said in ("(GenBank, RefSeq): 3 species", "TOGA2 assemblies: 1 vertebrates", "transcriptomes: 1 species",
+                     "EukProt records: 1 protists"):
+            self.assertIn(said, new)
+        self.assertEqual(("format 10;" in new, "GTDB" in new, "marker genes" in new), (True, True, True))
+        self.assertEqual(("format 7;" in old, "GTDB" in old), (True, False))
 
     def test_summary_md_of_a_bare_summary(self):
         text = benchmarks.summary_md({"species": 3, "busco_loci": 129, "left_out": {"reads": "no test genomes"}},

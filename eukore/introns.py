@@ -20,6 +20,10 @@ U12_DONOR = "ATATCCTT"
 U12_BRANCH = "TCCTTAAC"
 BRANCH_SPAN = (8, 40)
 SITE_SLACK = 1
+# Exons nearer to each other than this are one, the bases between them a frameshift (mended; since 2026-12-23): NCBI's
+# models step over the one or two bases an assembly has too many by a gap in the CDS, which read as an intron. The
+# shortest introns known are 15 bases (the ciliate Stentor's).
+MIN_INTRON = 10
 INTRON_COLUMNS = ("accession", "locus", "intron", "start", "end", "length", "phase", "donor", "acceptor", "class",
                   "u12", "aa_position", "hmm_position", "site")
 SITE_COLUMNS = ("locus", "site", "hmm_position", "phase", "genomes", "share")
@@ -45,6 +49,24 @@ def u12_like(intron):
 def class_of(donor, acceptor):
     pair = f"{donor}-{acceptor}"
     return pair if pair in ("GT-AG", "GC-AG", "AT-AC") else "other"
+
+
+def mended(features):
+    """A copy's features [(kind, start, end)], its exons less than MIN_INTRON apart made one and what lies between them
+    a `frameshift` (its coding sequence, qc.spliced, the same); the list itself where it has none such."""
+    exons = sorted((s, e) for k, s, e in features if k == "exon")
+    if not any(0 <= b[0] - a[1] < MIN_INTRON for a, b in zip(exons, exons[1:])):
+        return features
+    joined, shifts = exons[:1], []
+    for s, e in exons[1:]:
+        last = joined[-1]
+        if 0 <= s - last[1] < MIN_INTRON:
+            shifts += [("frameshift", last[1], s)] if s > last[1] else []
+            joined[-1] = (last[0], e)
+        else:
+            joined.append((s, e))
+    return [("exon", s, e) for s, e in joined] + shifts + [
+        (k, s, e) for k, s, e in features if k != "exon" and not (k == "intron" and e - s < MIN_INTRON)]
 
 
 def of_copy(copy, features, states=None):

@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 
@@ -325,6 +326,18 @@ def done_table(work, accession, name):
     return store.table(done_dir(work, accession), name)
 
 
+def features_of(rows, key=lambda f: f["locus"]):
+    """A done genome's features' rows -> {key: [(kind, start, end)]}, a frameshift of its annotation's model no intron
+    (introns.mended; since 2026-12-23)."""
+    from .introns import mended  # noqa: PLC0415
+    out = collections.defaultdict(list)
+    for f in rows:
+        out[key(f)].append((f["kind"], int(f["start"]), int(f["end"])))
+    for k, feats in out.items():
+        out[k] = mended(feats)
+    return out
+
+
 def copies_of(text):
     """A done genome's copies.fna's text (None: none) -> {locus: copy}."""
     lines = [line.strip() for line in (text or "").splitlines()]
@@ -357,9 +370,7 @@ def alternates_of(text, names):
         return []
     lines = [line.strip() for line in (text(names[1]) or "").splitlines()]
     copies = {lines[i][1:]: lines[i + 1] for i in range(0, len(lines) - 1, 2)}
-    feats = collections.defaultdict(list)
-    for f in store.table_of(text(names[2])):
-        feats[(f["locus"], int(f["alt"]))].append((f["kind"], int(f["start"]), int(f["end"])))
+    feats = features_of(store.table_of(text(names[2])), lambda f: (f["locus"], int(f["alt"])))
     for r in rows:
         r["alt"] = int(r["alt"])
         r["copy"], r["features"] = copies.get(f"{r['locus']}|{r['alt']}", ""), feats[(r["locus"], r["alt"])]
@@ -413,7 +424,7 @@ def genome_part(args):
     rRNA extraction, rrna.load's: the package's rRNA records, read here once)). Its copies whole and
     its features are not returned: write reads them again (the memory bound of 2026-11-08)."""
     from . import introns as introns_mod, rrna as rrna_mod  # noqa: PLC0415
-    from .genomes import done_dir, done_summary, is_done, record_of  # noqa: PLC0415
+    from .genomes import done_dir, done_summary, is_done, record_of, results_assembly  # noqa: PLC0415
     work, acc, table = args[:3]
     screen = args[3] if len(args) > 3 else None  # SOURCES of the prokaryote screen's index (since 2026-11-28)
     folder = done_dir(work, acc)
@@ -426,9 +437,7 @@ def genome_part(args):
     if store.has(folder, "rrna.tsv"):
         rrna_rows = rrna_mod.load(folder)
         rrna = (rrna_mod.counts(rrna_rows), rrna_mod.element_counts(rrna_rows))
-    own = collections.defaultdict(list)  # this genome's features by locus
-    for f in done_table(work, acc, "features.tsv"):
-        own[f["locus"]].append((f["kind"], int(f["start"]), int(f["end"])))
+    own = features_of(done_table(work, acc, "features.tsv"))  # this genome's features by locus
     fcs = [dict(f, start=int(f["start"]), end=int(f["end"])) for f in done_table(work, acc, "fcs.tsv")]
     screened = store.has(folder, "fcs.tsv")
     searched = done_table(work, acc, "loci.tsv")
@@ -440,7 +449,8 @@ def genome_part(args):
     copies = []
     for r in searched:
         if r["status"] != "Missing":
-            row = copy_row(r, acc, fcs if screened else None, len(gap_runs(got.get(r["locus"], ""))))
+            row = copy_row(dict(r, features=own[r["locus"]]), acc, fcs if screened else None,
+                           len(gap_runs(got.get(r["locus"], ""))))
             if screen:
                 hit = windows.get(r["locus"])
                 row["prokaryote"] = prokaryote_screen.copy_value(hit)
@@ -459,6 +469,7 @@ def genome_part(args):
     return dict(loci=len(got), rrna=rrna, rrna_rows=rrna_rows, molecules=organelle_molecules_of(folder),
                 searched={r["locus"] for r in searched}, record=record_of(summary) or "-",
                 queries=summary.get("queries") or "-",  # Eukore's own queries it took (since 2026-11-15: in manifest)
+                fetched=results_assembly(acc, summary, searched),
                 copies=copies, alternates=alternates)
 
 
@@ -509,7 +520,8 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
         got_n = part["loci"]
         row = by_accession.get(acc, {})
         species = merged_into.get(int(job["species_taxid"]), job["species_taxid"])  # a merged isolate's: the named
-        genomes[acc] = dict(accession=acc, fetched=job.get("fetch", acc), species_taxid=species,
+        # fetched: the assembly its results are of (since 2026-12-23), not the plan's, whose RefSeq copy may be new
+        genomes[acc] = dict(accession=acc, fetched=part["fetched"] or job.get("fetch", acc), species_taxid=species,
                             taxid=job.get("taxid") or job["species_taxid"],
                             organism=row.get("organism") or job.get("organism", ""),
                             strain=row.get("strain") or row.get("isolate") or "-", level=row.get("level") or job.get(
@@ -668,8 +680,9 @@ def collect(ncbi, job_map, assemblies, work, vsearch=None, threads=1, kinds=None
                 if (locus, k) not in alts:
                     continue
                 alt, old = alts[(locus, k)], copy_rows[by_key[(acc, locus)]]
-                row = copy_row(dict(alt, dup_identity=old.get("dup_identity", "-")), old["accession"], fcs,
-                               len(gap_runs(alt["copy"])))
+                # the locus' status and dup_identity are the first copy's (a transcriptome's isoforms: Single)
+                row = copy_row(dict(alt, status=old["status"], dup_identity=old.get("dup_identity", "-")),
+                               old["accession"], fcs, len(gap_runs(alt["copy"])))
                 row["choice"] = "lineage"
                 # its window is not the one screened (the run kept the best HMM score's copy's window): not screened
                 row["prokaryote"] = "-" if screen else row.get("prokaryote", "-")
@@ -753,6 +766,9 @@ def copy_row(r, accession, fcs, gaps):
     edge = min(int(r["start"]) - 1, int(r["contig_length"]) - int(r["end"])) \
         if str(r.get("contig_length", "")).isdigit() and str(r.get("start", "")).isdigit() else "-"
     out = {k: v for k, v in r.items() if k not in ("alt", "copy", "features")}
+    exons = sum(1 for f in r.get("features") or () if f[0] == "exon")
+    if exons:  # its features' (introns.mended)
+        out["exons"] = str(exons)
     return dict(out, accession=accession, fcs=fcs_of_copy(fcs, r["locus"], r["contig"], r["start"], r["end"])
                 if fcs is not None else "-", contig_edge=edge, gaps=gaps, cds_check=r.get("cds_check") or "-",
                 choice="hmm")
@@ -763,8 +779,8 @@ def genome_features(work, accession, copies=None, swaps=None):
     (FEATURE_COLUMNS), in the package's order (locus, start, kind). copies: done_copies' (read where not given);
     swaps: {locus: alt} whose copy is an alternate's (done_copies), its features the alternate's."""
     copies = done_copies(work, accession, swaps) if copies is None else copies
-    rows = [(f["locus"], int(f["start"]), f["kind"], int(f["end"])) for f in done_table(work, accession, "features.tsv")
-            if not swaps or f["locus"] not in swaps]
+    rows = [(lo, s, kind, e) for lo, feats in features_of(done_table(work, accession, "features.tsv")).items()
+            if not swaps or lo not in swaps for kind, s, e in feats]
     if swaps:
         rows += [(a["locus"], s, kind, e) for a in done_alternates(work, accession)
                  if swaps.get(a["locus"]) == a["alt"] for kind, s, e in a["features"]]
@@ -1112,8 +1128,8 @@ def write(out, version, ncbi, collected, loci, rrna=None, genomes_folder=None, i
     _tsv(os.path.join(part, "species.tsv"), SPECIES_COLUMNS, rows)
     taxa = ncbi.write_subset(os.path.join(part, "taxonomy"),
                              set(collected["taxids"]) | {int(r["species_taxid"]) for r in genomes.values()} |
-                             set(n_records) | ({int(row["taxid"]) for _n, _s, row in rrna} if rrna else set()) |
-                             {int(row["taxid"]) for _n, _s, row in organelle})
+                             set(n_records) |  # the records set apart too (since 2026-12-23)
+                             {int(row["taxid"]) for _n, _s, row in [*(rrna or ()), *rrna_apart, *organelle]})
     if eukaryome is not None:  # EUKARYOME's taxonomy, cut to the package's lineages (format 7)
         from . import eukaryome as eukaryome_mod  # noqa: PLC0415
         _tsv(os.path.join(part, eukaryome_mod.TABLE), eukaryome_mod.TABLE_COLUMNS, eukaryome.rows(used))
@@ -1227,6 +1243,34 @@ def lineages(records, ncbi, tree=None):
             row.update(rank=labels_mod.rank_of(ncbi, t) or "-", eukaryome_lineage="-", eukaryome_match="-")
         row["ncbi_lineage"] = ncbi_text[t]
     return nodes
+
+
+TOOL_VERSION = re.compile(r"\d+\.\d+[\w.-]*")
+
+
+def tool_version(path):
+    """A tool's version as it says it: `--version`'s (on stderr or stdout), else its help's `# HMMER 3.4` line (HMMER's,
+    Infernal's and Easel's tools), else `unknown`."""
+    for option, wanted in (("--version", ""), ("-h", "#")):
+        try:
+            done = subprocess.run([path, option], capture_output=True, text=True, errors="replace", timeout=60,
+                                  stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            for line in (done.stderr + "\n" + done.stdout).splitlines():
+                got = TOOL_VERSION.search(line) if line.startswith(wanted) else None
+                if got:
+                    return got.group()
+    return "unknown"
+
+
+def tool_versions(commands):
+    """The manifest's inputs.tools (since 2026-12-23): {tool: its version, or None where it is not found or was turned
+    off} of commands {tool: its command or path, None: turned off}, a step without its tool being skipped with a
+    warning in the log alone until then. Each tool run once or twice, all at once."""
+    paths = {tool: shutil.which(command) if command else None for tool, command in commands.items()}
+    return dict(zip(paths, util.threaded(lambda path: tool_version(path) if path else None, list(paths.values()))))
 
 
 def put_in_place(part, out):

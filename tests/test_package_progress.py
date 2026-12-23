@@ -115,7 +115,15 @@ class SearchesTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.folder)), kept)  # no inputs, claims or listing left
         # read again, vsearch not run (a stand-in that fails)
         broken = fx.tool(self.tmp.name, "broken", "#!/bin/sh\nexit 3\n")
+        # a killed helper's half-written hits removed, those another helper writes now not (since 2026-12-23)
+        dead, live = (os.path.join(self.folder, f".node{i}-7.{kept[0]}.partial") for i in (1, 2))
+        for path in (dead, live):
+            with open(path, "w"):
+                pass
+        os.utime(dead, (1, 1))
         self.assertEqual(self.check(vsearch=broken), self.alone)
+        self.assertEqual((os.path.exists(dead), os.path.exists(live)), (False, True))
+        os.remove(live)
         # a locus whose copies changed is searched again, its old search removed
         changed = {**self.copies, ("B", "L1"): self.copies[("A", "L2")]}
         self.assertEqual(self.check(copies=changed), qc.check(changed, self.species, self.ncbi, self.vsearch, 1))

@@ -172,6 +172,8 @@ def toy_package(folder, sketches=True):
                     representative="t"),
                dict(accession="GCA_000000001.1", fetched="GCA_000000001.1", source="assembly", species_taxid=4930,
                     representative="f"),
+               dict(accession="GCA_000000002.1", fetched="GCA_000000002.1", source="merged", species_taxid=4930,
+                    representative="f"),  # an isolate's, merged: its copies the package's
                dict(accession="TSA_GAAB01", fetched="TSA_GAAB01", source="tsa", species_taxid=2850,
                     representative="t")]
     tsv(os.path.join(folder, "genomes.tsv"), ("accession", "fetched", "source", "species_taxid", "representative"),
@@ -187,7 +189,8 @@ def toy_package(folder, sketches=True):
     tsv(os.path.join(folder, "markers", "loci.tsv"), ("locus", "name", "call_rate"),
         [dict(locus="RPB1", name="RPB1", call_rate=0.66)])
     tsv(os.path.join(folder, "markers", "copies.tsv"), ("accession", "locus", "status", "confidence"),
-        [dict(accession="GCA_000146045.2", locus="RPB1", status="Single", confidence="high")])
+        [dict(accession="GCA_000146045.2", locus="RPB1", status="Single", confidence="high"),
+         dict(accession="GCA_000000002.1", locus="RPB1", status="Single", confidence="high")])
     for locus_set, locus in (("busco", "1at2759"), ("busco", "2at2759"), ("markers", "RPB1")):
         for sub, ext in (("copies", "fna"), ("cds", "fna"), ("proteins", "faa")):
             path = os.path.join(folder, locus_set, sub, f"{locus}.{ext}.gz")
@@ -294,7 +297,7 @@ class Release(unittest.TestCase):
             self.assertEqual((cats["busco"]["loci"], cats["busco"]["sequences"], cats["busco"]["species"]), (2, 4, 3))
             self.assertEqual(cats["busco"]["confidence"], {"high": 1, "unverified": 0, "medium": 2, "low": 1})
             self.assertEqual(sum(i["sequences"] for i in cats["busco"]["items"]), 2)  # the loci by call rate
-            self.assertEqual(cats["markers"]["items"], [dict(name="RPB1", locus="RPB1", sequences=1, species=1)])
+            self.assertEqual(cats["markers"]["items"], [dict(name="RPB1", locus="RPB1", sequences=2, species=2)])
             rrna_items = {i["name"]: i for i in cats["rrna"]["items"]}
             self.assertEqual((rrna_items["18S"]["sequences"], rrna_items["28S"]["sequences"]), (2, 1))
             self.assertEqual(rrna_items["whole units (18S to 28S)"]["sequences"], 1)

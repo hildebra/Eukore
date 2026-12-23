@@ -445,8 +445,10 @@ def report_package(rep, folder):
 
 def report_inputs(rep, folder, facts=None):
     """What the build ran without (since 2026-11-14: the 2026-11 build's report said nothing of MIDORI2's missing
-    lineages, an old taxdump, no tiara, KSGP 4.5): the package's manifest, species.tsv's labels, selection.tsv and
-    the done genomes' tiara; and the package stage's steps' times (benchmarks/stages.tsv)."""
+    lineages, an old taxdump, no tiara, KSGP 4.5): the package's manifest (since 2026-12-23 every input it says is
+    none, the same-species merge not made and the tools not found: until then in the log's warnings alone),
+    species.tsv's labels, selection.tsv and the done genomes' tiara; and the package stage's steps' times
+    (benchmarks/stages.tsv)."""
     path = os.path.join(folder, "manifest.json")
     if not os.path.isfile(path):
         return
@@ -471,6 +473,17 @@ def report_inputs(rep, folder, facts=None):
         missing.append(f"KSGP {ksgp}: an older release than 5.x")
     if inputs.get("genomes_not_done"):
         missing.append(f"{inputs['genomes_not_done']:,} genomes of the plan not done (manifest inputs.genomes_not_done)")
+    none = [k for k, v in inputs.items() if v in (None, {}) and k not in ("references", "tools")]  # {}: no file of it
+    none += [f"{k}.{name}" for k in ("sources", "queries", "prokaryote_contigs")
+             for name, v in (inputs.get(k) or {}).items() if v is None]
+    if none:
+        missing.append(f"none of the manifest's inputs {', '.join(none)}: not given, not fetched or turned off")
+    tools = [t for t, version in (inputs.get("tools") or {}).items() if version is None]
+    if tools:
+        missing.append(f"no {', '.join(tools)} (manifest inputs.tools): not found or turned off, their steps skipped")
+    merge = (inputs.get("species_merge") or {}).get("state", "made")
+    if merge != "made":
+        missing.append(f"same-species merge: {merge}")
     sources = (counts.get("metadata") or {}).get("annotation_sources") or {}
     if sources:
         rows.append(["annotations", "-", ", ".join(f"{k} {v:,}" for k, v in sorted(sources.items()) if k != "-")])
@@ -490,8 +503,9 @@ def report_inputs(rep, folder, facts=None):
     if missing:
         parts.append("Missing or old:\n\n" + "\n".join(f"- {m}" for m in missing))
         rep.find("medium", f"{len(missing)} inputs missing or old: " + "; ".join(missing),
-                 "give them (--stage fetch fetches MIDORI2 and, with --refresh, the taxdump; KSGP with --ksgp_tax or "
-                 "--ksgp; tiara with TIARA_ENV), then run the package stage again")
+                 "give them (--stage fetch fetches the sources, MIDORI2 and, with --refresh, the taxdump; KSGP with "
+                 "--ksgp_tax or --ksgp; the tools with envs/eukore.yaml, tiara with TIARA_ENV), then run the package "
+                 "stage again; the log's WARNING lines say what each missing one skipped")
     stages = rows_of(os.path.join(folder, "benchmarks", "stages.tsv"))
     if stages:
         total = sum(float(r["seconds"]) for r in stages)

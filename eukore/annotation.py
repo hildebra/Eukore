@@ -128,14 +128,16 @@ def candidates(job):
     return out + [tuple(x) for x in job.get("annotations", ())]
 
 
-def none_before(job, source):
-    """The job's candidates asked before source (fetch asks them in turn; all of them where source is None): those
-    found to have no annotation."""
+def none_before(job, source, noted=None):
+    """The job's candidates before source (all of them where source is None) found to have no annotation: those of
+    noted (noted_none's; since 2026-12-23 for an annotation found beside the genome: a source before it whose fetch had
+    failed was never asked again), or all of them (None) right after fetch, which asked them in turn."""
     out = []
     for s, _url in candidates(job):
         if s == source:
             break
-        out.append(s)
+        if noted is None or s in noted:
+            out.append(s)
     return out
 
 
@@ -164,12 +166,6 @@ def noted_none(genomes_folder, accession):
         return set()
     with open(path) as fh:
         return {line.strip() for line in fh if line.strip()}
-
-
-def none_noted(genomes_folder, job):
-    """Whether the fetch stage noted that none of a job's sources (candidates; one added since, e.g. a VEuPathDB key
-    given, is not noted) has its annotation."""
-    return {s for s, _url in candidates(job)} <= noted_none(genomes_folder, job["accession"])
 
 
 def note_none(genomes_folder, accession, sources):
@@ -545,12 +541,14 @@ def attributes(text):
 def read_cds(gff, spans, alias=None):
     """The GFF's (or GTF's) transcripts with a CDS overlapping spans ({contig: [(start, end)]}), each whole ->
     {transcript: dict(contig, strand, gene, cds [(start, end)] sorted, phase {(start, end): its phase})}; a transcript
-    is the CDS's Parent (a GTF's transcript_id). alias: {annotation's sequence name: the calls'} where the two name the
-    sequences differently (aliases(); two steps: a chromosome's name to its GenBank name to its RefSeq name). Until
-    2026-11-06 a transcript kept only its CDS overlapping the spans: an exon miniprot missed was cut from NCBI's model
-    too. Since 2026-11-10 a transcript's stop_codon lines are read too (with_stop): a GTF's CDS ends before the stop
-    (GENCODE's rule), a GFF3's holds it, as miniprot's model does (loci.parse_alignments); until then a GTF's model
-    was three bases short of the other two."""
+    is the CDS's Parent (a GTF's transcript_id), or `<Parent>|<CDS ID>` where the Parent, a gene without mRNA lines,
+    holds isoforms (since 2026-12-23: they were one transcript, their shared exons twice in its coding sequence).
+    alias: {annotation's sequence name: the calls'} where the two name the sequences differently (aliases(); two
+    steps: a chromosome's name to its GenBank name to its RefSeq name). Until 2026-11-06 a transcript kept only its
+    CDS overlapping the spans: an exon miniprot missed was cut from NCBI's model too. Since 2026-11-10 a transcript's
+    stop_codon lines are read too (with_stop): a GTF's CDS ends before the stop (GENCODE's rule), a GFF3's holds it,
+    as miniprot's model does (loci.parse_alignments); until then a GTF's model was three bases short of the other
+    two."""
     out, hit, stops = {}, set(), collections.defaultdict(list)
     alias = alias or {}
     with util.open_text(gff) as fh:
@@ -576,16 +574,34 @@ def read_cds(gff, spans, alias=None):
             parent = attrs.get("Parent") or attrs.get("transcript_id") or attrs.get("ID") or f"{f[0]}:{a}"
             t = out.setdefault(parent, dict(contig=f[0], strand=f[6], gene=urllib.parse.unquote(
                 attrs.get("gene") or attrs.get("gene_name") or attrs.get("locus_tag") or attrs.get("gene_id") or "-"),
-                cds=[]))
-            t["cds"].append((a, b))
-            t.setdefault("phase", {})[(a, b)] = phase
+                forms={}))
+            t["forms"].setdefault(attrs.get("ID"), {})[(a, b)] = phase
             if any(a <= e and b >= s for s, e in spans[f[0]]):
                 hit.add(parent)
-    out = {name: t for name, t in out.items() if name in hit}
-    for name, t in out.items():
-        t["cds"] = sorted(set(t["cds"]))
-        with_stop(t, [s[1:] for s in stops.get(name, ()) if s[0] == t["contig"]])
-    return out
+    found = {}
+    for name in [n for n in out if n in hit]:
+        t = out[name]
+        forms = t.pop("forms")
+        if isoforms(forms):  # a GFF3's, whose CDS holds the stop
+            found.update((f"{name}|{i}", dict(t, cds=sorted(phases), phase=phases)) for i, phases in forms.items())
+            continue
+        phases = {x: p for form in forms.values() for x, p in form.items()}
+        found[name] = dict(t, cds=sorted(phases), phase=phases)
+        with_stop(found[name], [s[1:] for s in stops.get(name, ()) if s[0] == t["contig"]])
+    return found
+
+
+def isoforms(forms):
+    """Whether a Parent's CDS lines by their ID ({ID: {(start, end): phase}}) are several transcripts': lines of two
+    IDs lie on each other. Lines apart are one transcript's, each with an ID of its own (cds1, cds2, ...: many GFFs),
+    as are two that share one or two bases (a ribosome's slip)."""
+    end = last = None
+    for a, b, i in sorted(((a, b, i) for i, form in forms.items() for a, b in form), key=lambda x: x[:2]):
+        if last is not None and i != last and min(b, end) - a >= 2:
+            return True
+        if end is None or b > end:
+            end, last = b, i
+    return False
 
 
 def with_stop(t, stops):
@@ -728,6 +744,7 @@ def annotate_genome(work, job, genomes_folder, may_fetch=True, veupathdb_key=Non
         if not may_fetch:
             return None
         path, source = fetch(job, genomes_folder, veupathdb_key)
-    note_annotation_none(work, job, none_before(job, source))  # not asked again (genomes.better_annotation)
+    # not asked again (genomes.better_annotation)
+    note_annotation_none(work, job, none_before(job, source, noted_none(genomes_folder, job["accession"])))
     report = report_file(genomes_folder, job["accession"])
     return annotate(done_dir(work, job["accession"]), path, report, source=source or "-")

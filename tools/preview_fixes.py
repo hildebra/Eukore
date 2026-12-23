@@ -146,6 +146,20 @@ def preview_pairs(pkg, ncbi, out, say):
             say(f"  {kept}: {', '.join(by_group[kept][1:])}")
 
 
+def preview_isoforms(pkg, out, say):
+    """The genomes with annotated models that hold a gene's isoforms in one, their shared bases twice (GFFs of genes
+    without mRNA lines; annotation.isoforms reads them apart since 2026-12-23): benchmarks/annotation.tsv's rows that
+    share more bases with miniprot's model than it has. They keep them until their gene models are made again: with
+    `annotation` "-" in a genome's done.json (genomes.write_summary) the next fetch and process stages do that alone."""
+    by = collections.Counter()
+    with open(os.path.join(pkg, "benchmarks", "annotation.tsv"), newline="") as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            if int(r["shared_bases"]) > int(r["bases"]):
+                by[(r["accession"], r["species_taxid"])] += 1
+    say(f"isoforms in one model: {sum(by.values()):,} copies' annotated genes in {len(by):,} genomes")
+    out += [("isoforms", taxid, acc, f"{n} loci") for (acc, taxid), n in by.most_common()]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("package", help="a finished package, OUT/Eukore_<version>")
@@ -158,6 +172,7 @@ def main():
     preview_tiers(opts.package, opts.work, ncbi, opts.threads, out, print)
     preview_crossed(opts.package, ncbi, out, print)
     preview_pairs(opts.package, ncbi, out, print)
+    preview_isoforms(opts.package, out, print)
     if opts.out:
         with open(opts.out, "w", newline="\n") as fh:
             fh.write("what\ttaxid\tname\tdetail\n")

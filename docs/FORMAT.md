@@ -1,4 +1,4 @@
-# Eukore package format, version 9
+# Eukore package format, version 10
 
 Eukore is a standalone eukaryote reference. It holds every BUSCO gene of eukaryota_odb12 and the rDNA operons of every
 eukaryote species with an NCBI genome, complete (genes with all their introns, operons uncut) and checked, and the
@@ -132,7 +132,10 @@ records screened and flagged, those called `misnamed`, `chimera`, `other_gene` a
 `ko_list`'s and the members table's MD5s, Swiss-Prot's release, NCBI's query scope and proteins fetched per marker, when
 it was built, and per marker its kind, members, cutoff and members dropped as foreign; `null` without one), ENA's list
 of TSA transcriptome sets (`tsa`, since 2026-11-07: its file, MD5, date fetched and sets; `null` without one or with
-`--no_tsa`); since format 7 `sources` with EUKARYOME's SSU set's and UniVec's versions (`EUKARYOME_SSU`, `UniVec`),
+`--no_tsa`); since 2026-12-23 (format 10) `tools`, the tools the package stage looked for, each with its version
+(`unknown` where it says none; `null` where it was not found or was turned off, its step then skipped), and
+`keep_poor_genomes` (`true`: `--keep_poor_genomes`, the dropped tiers' copies kept and flagged); since format 7 `sources`
+with EUKARYOME's SSU set's and UniVec's versions (`EUKARYOME_SSU`, `UniVec`),
 the published records' audit (`audit`: its record, UniVec's version, the primers, whether nhmmer and barrnap's models
 were there, and its counts: the ends' and flanks' cuts and flags, `ends_and_flanks`, the chimera screens' calls,
 `chimeras`), the link files (`links`: PR2's and KSGP's version, file, MD5 and records linked) and EUKARYOME's taxonomy
@@ -143,8 +146,8 @@ taxa by how they were placed); since 2026-11-19 `protal_sketch`, of the protal g
 `kmers`, `kmers_mb`, `kmers_exponent` (since 2026-11-20), `kmers_min` and `kmers_max` (0: no upper bound), its
 `species` and `genomes`, the copies' `gene_spans` left out, since format 9 the `prokaryote_contigs` left out whole
 ([metadata/prokaryote_contigs.tsv](#metadata); absent where the contigs were not screened),
-when it was `made` and its `state`: `made`, `reused` from an earlier run, or `stale`, a kept sketch whose genomes were
-pruned since, `stale` saying why; `null` where the package holds none); since 2026-11-20 `species_merge`, the
+when it was `made` and its `state`: `made`, `reused` from an earlier run, or `stale`, a kept sketch of which more than
+1% of the species' genomes were pruned since, `stale` saying why; `null` where the package holds none); since 2026-11-20 `species_merge`, the
 same-species merge ([metadata/species_merges.tsv](#metadata)): its `state` (`made`; `off (--no_species_merge)`; `no
 sketches (--no_sketches, or no sourmash)`, nothing compared nor merged), and where it was made its `table`, the
 sketches' `k`, its thresholds `ani_min`, `share_min` and `hashes_min`, the `genera` compared, the `genomes` compared
@@ -191,7 +194,7 @@ every species without a genome), `benchmarks` (the
 headline figures of `benchmarks/summary.json`, where the build measured them), and `files`: every file of the package
 with `[bytes, md5]`. The manifest is written last: a package without one is unfinished. A package amended in place
 (`--stage amend`, since 2026-11-28) has `amended`, a list of its amendments: `when`, the `eukore` that made it, the
-`format_before` and `what` (the files `added` and `changed`); its `format` is 8 from then on.
+`format_before` and `what` (the files `added` and `changed`); its `format` is 8 from then on. Only a package of format 7 is amended (since 2026-12-23); a later one is written again.
 
 ## taxonomy/
 NCBI's taxonomy, cut to every taxon on the package's lineages: `nodes.tsv` (taxid, parent, rank, gencode: NCBI's nuclear genetic code, the table a BUSCO copy translates by; mgcode and pgcode: its mitochondrial and plastid codes, which the organelle genes translate by, since 2026-11-07; pgcode is 11 where the taxdump has no plastid column), `names.tsv` (taxid,
@@ -379,7 +382,7 @@ The species' genomes and their other assemblies:
 | column | |
 |---|---|
 | `accession` | GenBank accession; `EUK_<taxid>` for a species' no-assembly records |
-| `fetched` | the accession fetched: the RefSeq copy where the genome has one (RefSeq screens eukaryote genomes for contamination) |
+| `fetched` | the assembly its calls were made from: the RefSeq copy where the genome had one when it was fetched (RefSeq screens eukaryote genomes for contamination); since 2026-12-23 by its sequences' names, until then the plan's |
 | `species_taxid`, `taxid` | NCBI's |
 | `organism`, `strain` | as NCBI names them |
 | `level`, `genome_size`, `contigs`, `category` | the assembly's (`category`: isolate or derived from metagenome) |
@@ -396,6 +399,7 @@ The species' genomes and their other assemblies:
 | `introns`, `introns_per_kb_cds`, `median_intron_length` | its BUSCO copies' introns (`busco/introns.tsv`): their number, per kb of the copies' coding sequence, their median length (format 5) |
 | `genome_record`, `foreign_copies`, `foreign_source` | what made its calls (Eukore's genome record, `genomes.GENOME_RECORD`: 1 for a run before 2026-11-09, 2 since, 3 since 2026-11-14 (split copies joined); a build runs a genome of an older one again unless `--reversion` keeps its calls); its copies another clade's (`own_species` f); the NCBI taxid of those clades' lowest common ancestor, `-` (format 6) |
 | `expected_loci`, `complete_expected`, `tier` | (format 7; `eukore/tiers.py`) its group's expected BUSCOs (those found in half or more of the group's whole assemblies, at least 3 of them; else every BUSCO); its share of them Single or Duplicated; its tier: `genome`, `draft` (contigs under 5 kb on average), `transcriptome`, `poor` (under half its expected BUSCOs whole), `partial` (NCBI's partial genome, or small for its clade, holding under half its expected BUSCOs whole; since 2026-11-15, until then whatever it held), `contaminated` (one of NCBI's excluded assemblies, taken where every assembly of its species is: `flags` `excluded (the species' only assemblies)`, until 2026-11-15 `excluded, the species' only assemblies`, which the comma split and no genome was given this tier). The copies of a poor, partial or contaminated genome are left out of the package (`--keep_poor_genomes` keeps them, flagged `poor_genome`, low); a draft's are flagged `draft_genome` (medium). A genome with 10 or more copies another clade's has `foreign copies` among its `flags` |
+| `type_material` | NCBI's relation of the assembly to its species' type material, as `species.tsv`'s, `-` for none (format 5) |
 | `expected_clade` | (format 9, since 2026-12-09) the group or clade whose expected BUSCOs `expected_loci` counts: its group's (`data/supergroups.tsv`), `all` where the group has under 3 whole assemblies, or an NCBI clade below its group whose own whole assemblies (3 or more) hold under half of the set it would take: that clade's own set (its BUSCOs found in half or more of them, 10 at least), the deepest such clade's. Fornicata's (Giardia, Spironucleus) is one: its genomes held 26-47% of Metamonada's set, and all were `poor` until then; `-` for a genome not a representative |
 | `gencode_check`, `gencode_codons`, `best_table` | its code checked against its BUSCO genes ([methods.md](methods.md)) on the codons nuclear codes are known to read otherwise (the stops TAA, TAG, TGA and CTG): `agrees`, `differs:<codon>><amino acid>,...` (NCBI's table reads them otherwise than the genes' conserved positions do; `<stop>>*` since 2026-11-11: a stop the table reads as an amino acid at 1% or less of that amino acid's other codons inside the copies, 200 or more: unused, a stop), `undecided` (too few codons at conserved positions); of those four, the ones seen at 10 conserved positions or more (a stop at 5: under its own reading it is at none; a stop not seen is a stop; a CTG not seen is not judged: CTG-clade yeasts avoid it), `-` for none; the NCBI table that fits them best (NCBI's own where it fits as well, a stop called unused read as a stop; `-` where undecided). Every codon's evidence is `metadata/codons.tsv.gz` (format 5) |
 
@@ -479,7 +483,7 @@ Every BUSCO gene of BUSCO's eukaryota_odb12 (129 at its 2026-05-22 release) call
 | `window_class` | tiara's class of the 50 kb around it (`eukarya`, `bacteria`, `archaea`, `organelle`, `unknown`), `-` where not classified |
 | `fcs` | NCBI FCS-GX's call over the copy (`ACTION:division:top taxon`, its action `EXCLUDE`, `TRIM`, `FIX` or `REVIEW`), `-` for none or where not screened |
 | `own_species` | `t`, `f` or `-`: its coding sequence's nearest copies of other species agree with its NCBI lineage to the family or deeper; or, at 90% or more, are known to part from it at the class or above (a phylum or class both name and differ in, else two groups; since format 6 two lineages that name no such rank to compare are not), its owner told (below): another clade's gene, a contaminant, a misidentified genome |
-| `same_as` | the NCBI taxid of the lowest common ancestor of the species with a copy 99% identical to it, `-` for none |
+| `same_as` | the NCBI taxid of the lowest common ancestor of the species with a copy 99% identical to it, `-` for none; of those among its search's first 32 hits, so that where more species than that share the sequence the ancestor can be too narrow |
 | `length_check` | `short`, `long` (its protein under 0.75 or over 1.33 times the median of its relatives', its 3 or more hits of other species; else under 0.5 or over 2 times its locus' median; until format 6 its locus' bottom or top 5%, a tenth of every locus whatever its lengths), `ok` |
 | `contig_edge` | bases from the copy to its contig's nearer end: a copy at an end may be cut, or joined to another sequence |
 | `gaps` | runs of 10 Ns or more in the copy (assembly gaps: a misjoin's mark) |
@@ -517,7 +521,7 @@ phylum has its undecided copies shared with that phylum called `f` too (`genomes
 | column | |
 |---|---|
 | `accession`, `locus` | the copy |
-| `kind` | `exon`, `intron`, `soft_masked`, `low_complexity`, `gap`, `frameshift` (bases inside an exon that miniprot's frameshift leaves out of the coding sequence; since 2026-11-06), `join` (the N between two pieces of a joined copy, `model` joined; since 2026-11-14) |
+| `kind` | `exon`, `intron`, `soft_masked`, `low_complexity`, `gap`, `frameshift` (bases inside an exon that miniprot's frameshift leaves out of the coding sequence; since 2026-11-06; since 2026-12-23 also a gap under 10 bases in an annotated model's CDS, until then an `intron`), `join` (the N between two pieces of a joined copy, `model` joined; since 2026-11-14) |
 | `start`, `end` | on the copy |
 
 A copy failing a check is kept and flagged, so that a user chooses.
@@ -575,7 +579,7 @@ manifest's `counts.marker_loci` the markers.
 | `record` | its name: `<accession>_rDNA_<n>`, `<accession>_18S_<n>`, `EUK_<EUKARYOME id>`, `ROD_<variant id>`; since format 7 a record of EUKARYOME's SSU set `EUK_<its id>`: `EUK_EUK1194901`, `EUK_AB353770` (an INSDC accession), `EUK_GCA_000340665` (a genome's 18S, `_dup1` its next), `EUK_UDB014743` (UNITE's). Names are unique and stay while EUKARYOME keeps its ids |
 | `kind` | `rDNA` (an operon) or `18S` (an 18S span alone) |
 | `taxid`, `species_taxid` | NCBI's; a record labelled above species (format 7: a genus, family, order, ... and Eukaryota, 2759, for a lineage of EUKARYOME's own NCBI names none of) has its taxon's in both |
-| `accession` | its genome (`-` for a published read without one) |
+| `accession` | its genome; a published record's own INSDC accession (`AB353770`) or assembly where its source names one, not in `genomes.tsv`; `-` for a read without one. `source` tells: `genome` is the package's |
 | `source` | `genome`, `curated_unit`, `EUKARYOME`, `ROD` |
 | `regions` | `name:start-end,...` in order on the record, 0-based, the end excluded: `18S`, `ITS1`, `5.8S`, `ITS2`, `28S`; a region not found is absent. They run on from each other, without a gap, from the first's start to the last's end: the record's rRNA. A genome's record starts at 0 and ends at its last region's end. A published read may keep a few bases beside it (below): the bases of a primer before barrnap's 18S, up to 50 bases not searched again, the 10 bases and model positions kept beside a flank cut off, a flank flagged `flank`, or after a partial 28S the read's own 28S bases the model does not align. A published read's record is the read on its unit's strand (reverse-complemented where its unit lies on -), its regions on it. Until 2026-11-20 a unit's record held the 5S of the spacer beside it (within 3,000 bases after its 28S, else before its 18S) as a region, and the spacer between them in no region |
 | `length` | of the record |
@@ -725,7 +729,7 @@ barcode), and since format 5 mitochondrial COX3, nad1, nad5 and atp6 and plastid
 species' genes come from one source: its RefSeq organelle genome (the one with the most of these genes, then of the
 species' own taxid, then the longest), else the organelle molecules of its own assembly (those NCBI's FASTA titles
 name a mitochondrion, chloroplast, plastid or apicoplast; since 2026-11-10 also a kinetoplast, maxicircle,
-minicircle, chromatophore or cyanelle; since 2026-11-18 not one that is another species' RefSeq organelle genome, which
+minicircle, chromatophore or cyanelle; since 2026-12-23 also "mitochondrial DNA" or "mitochondrial genome"; since 2026-11-18 not one that is another species' RefSeq organelle genome, which
 a RefSeq assembly can carry as its own: every `record` is under one species), else its candidate contigs
 (`candidate_contig`). Since 2026-11-19 an assembly's molecule (`seqid`) is under one organelle: one its genome titles
 an organelle is no candidate of the other, and a mitochondrion's candidate in a species that can hold a plastid needs
@@ -794,7 +798,7 @@ or LSU is turned where an 8-mer model of the species' records of the gene taken 
 - `amplicons.tsv` (format 5): as `rrna/amplicons.tsv`, the organelle genes' primer pairs on their genes: COX1 `COI_Folmer` (LCO1490/HCO2198), `COI_Leray` (mlCOIintF/jgHCO2198); rbcL `rbcLa`; matK `matK_KIM`; `psbA-trnH`; an animal mitochondrion's 12S `MiFish-U`, `12S_V5` and 16S `16S_Palumbi`.
 - `molecules.fna.gz` (since 2026-11-07): the organelle molecules of each species' genome as its assembly holds them
   (those its FASTA titles name a mitochondrion, chloroplast, plastid, apicoplast, or since 2026-11-10 a kinetoplast,
-  maxicircle, minicircle, chromatophore or cyanelle; up to 15 Mb each), whole,
+  maxicircle, minicircle, chromatophore or cyanelle, or since 2026-12-23 "mitochondrial DNA"; up to 15 Mb each), whole,
   `>accession|seqid organelle`, upper case: for organelle genes a later build or a user wants (the nad genes, a
   plastid's psbA), whatever source `genes.tsv` took. RefSeq's organelle genomes are not copied.
 
@@ -966,15 +970,15 @@ there; one without a row was not.
     r232's bac120 and ar53 marker proteins of one species representative a genus. Only hits of 60 amino acids or more
     count; a hit is whole where it covers 80% of its protein or more. Pass 1: a contig is a prokaryote's where one GTDB
     order holds 2 or more of its whole hits, at least half of them, and 1 or more a 100 kb of contig. Pass 2: also a
-    contig whose whole hits all fall in an order pass 1 found on 2 or more of the genome's contigs, where its whole
-    hits are at least half of its hits (a symbiont's short contigs, a marker or two each). The contigs the organelle
+    contig whose whole hits all fall in one order that pass 1 found on 2 or more of the genome's contigs, where its whole
+    hits are at least half of its hits (a symbiont's short contigs, a marker or two each); since 2026-12-23 (version 2) no order of Cyanobacteriia, the plastids' class, opens pass 2, nor do contigs with a copy with introns. The contigs the organelle
     pass found an organelle's genes on are left out of the rule. It finds a symbiont of a new genus or family, whose
     DNA shares no k-mer with GTDB (the sea pansy *Renilla reniformis*' Mycoplasmatales symbiont, its markers 40-78%
     identical to GTDB's nearest genus): the host's own genes of bacterial origin (Hsp70, EF-Tu, ribosomal proteins)
     match GTDB's markers too, often whole, but scatter over many orders ([methods.md](methods.md)). A contig of 10 Mb
     or more is not searched: a prokaryote's ~120 markers cannot reach the rule's density there.
   - A contig holding a BUSCO or marker copy with introns is the eukaryote's own (a GTDB MAG holding it is binned with
-    the eukaryote), flagged by neither rule. The copies stay as they are: a flagged contig's copies are judged by their
+    the eukaryote), flagged by neither rule, unless the GTDB genome holding it by the k-mer rule is an isolate's (since 2026-12-23): then both rules judge it as any other, as `prokaryote_screen.tsv` calls its copies contaminants. The copies stay as they are: a flagged contig's copies are judged by their
     windows (`prokaryote_screen.tsv`).
 
 | column | |
@@ -984,8 +988,8 @@ there; one without a row was not.
 | `hashes`, `prokaryote_hashes`, `top_hashes` | its hashes (sourmash's, k 31, scaled 1,000), those the GTDB index holds, those the GTDB genome holding most of them holds; since format 10 on a row of the marker rule's alone (no hash in GTDB) `hashes` `-`, the others `0` (`-` where the k-mer rule did not run) |
 | `share`, `ani_estimate` | `top_hashes` / `hashes`, and the ANI that share means over the whole contig (share^(1/31)); on a row of the marker rule's alone `0.0` (`-` where the k-mer rule did not run) |
 | `gtdb_accession`, `gtdb_taxonomy`, `gtdb_category`, `release` | that GTDB genome, its GTDB taxonomy, its NCBI category (`derived from metagenome`: a MAG), the GTDB release whose sketch it is (`232.0`, `226.0`: a genome of both is r232's); `-` on a row of the marker rule's alone |
-| `flagged` | `t`: a prokaryote's contig (by `rule`), left out of protal's sketch; `f`: a few shared hashes, or a copy with introns on it |
-| `spliced` | `t`: the contig holds a copy with introns, never flagged |
+| `flagged` | `t`: a prokaryote's contig (by `rule`), left out of protal's sketch; `f`: a few shared hashes, or a copy with introns on it (`spliced`) |
+| `spliced` | `t`: the contig holds a copy with introns: flagged only where a GTDB isolate holds it |
 | `rule` | since format 10: the rules that flag the contig, comma-separated: `gtdb_kmers`, `markers` or `gtdb_kmers,markers`; `-` where it is not flagged |
 | `marker_order` | since format 10: the GTDB order the marker rule takes the contig for (`o__Mycoplasmatales`); `-` where the rule does not take it |
 | `marker_hits`, `marker_whole` | since format 10: the contig's hits of 60 amino acids or more, and the whole hits of `marker_order` among them; `-` as `marker_order` |
@@ -999,7 +1003,7 @@ there; one without a row was not.
 |---|---|
 | `accession` | the genome |
 | `kmer_screen` | `t`: the k-mer rule ran over the sketch genomes (a genome it could not read is said in the build's log); `f`: it did not |
-| `marker_screen` | the marker rule's version (`1`) where the marker screen searched the genome; `-` where it did not (no DIAMOND, no GTDB marker files, `--no_marker_screen`, or its search failed) |
+| `marker_screen` | the marker rule's version (`2` since 2026-12-23, `1` before) where the marker screen searched the genome; `-` where it did not (no DIAMOND, no GTDB marker files, `--no_marker_screen`, or its search failed) |
 | `marker_release` | the GTDB release of the marker proteins (`232.0`); `-` as `marker_screen` |
 | `contigs_searched`, `bases_searched` | the genome's contigs of 1 kb to under 10 Mb searched, and their bases; `-` as `marker_screen` |
 | `flagged_kmers`, `flagged_markers` | the contigs each rule flags (a contig both flag counts in both); `-` where that screen did not run |
@@ -1035,12 +1039,13 @@ finished package, into a folder of its own (benchmarks/README.md). A benchmark w
 
 | file | one row per |
 |---|---|
-| `completeness.tsv` | species' genome: its BUSCOs Single, Duplicated, Fragmented, Missing, `complete` (Single and Duplicated over the BUSCOs searched, Missing included; species without an assembly left out), its copies' confidence tiers, its assembly's level, size and contigs, its rRNA counts |
-| `orthodb.tsv` | BUSCO of a species BUSCO's dataset holds a protein of: Eukore's `status`; `recall` and `precision`, the shares of OrthoDB's protein's 5-mers in the call's translation and the reverse; `guided` (`t` where the call's query was that species' own protein); `verdict`: `concordant` (both 0.9 or more), `similar` (both 0.5 or more), `discordant`, `missed`; `held_out_status`, `held_out_query`, `held_out_recall`, `held_out_precision`, `held_out_verdict`: the same for the species' BUSCOs called again without its own proteins (`-` where the build made no such calls); `held_out_place` (`same`: on the package call's contig and overlapping it, `elsewhere`, or `-` where either is not called or the held-out calls predate their places) and `held_out_span` (the two spans' intersection over union); `held_out_rescued` (`t` where the rescue pass made the held-out call) |
-| `resolution.tsv` | marker (a BUSCO; `BUSCO (all)`; `18S`, each species' best record's) and `shared_rank` (the rank a copy shares with its nearest copy of another species: `genus` .. `phylum`, `none`; `all`; `unmatched`: none 70% identical): `copies`, those `under_97` and `under_99` identical, the identity's quantiles (`q05` .. `q95`) |
+| `completeness.tsv` | species' genome: its BUSCOs Single, Duplicated, Fragmented, Missing, `complete` (Single and Duplicated over the BUSCOs searched, Missing included; species without an assembly left out; a genome of a dropped `tier`, whose copies the package leaves out, has every BUSCO Missing and `complete` 0: its own share is `complete_expected`), its copies' confidence tiers, its assembly's level, size and contigs, its rRNA counts |
+| `orthodb.tsv` | BUSCO of a species BUSCO's dataset holds a protein of (since 2026-12-23 not one whose genome's `tier` is dropped: its BUSCOs were all `missed`): Eukore's `status`; `recall` and `precision`, the shares of OrthoDB's protein's 5-mers in the call's translation and the reverse; `guided` (`t` where the call's query was that species' own protein); `verdict`: `concordant` (both 0.9 or more), `similar` (both 0.5 or more), `discordant`, `missed`; `held_out_status`, `held_out_query`, `held_out_recall`, `held_out_precision`, `held_out_verdict`: the same for the species' BUSCOs called again without its own proteins (`-` where the build made no such calls); `held_out_place` (`same`: on the package call's contig and overlapping it, `elsewhere`, or `-` where either is not called or the held-out calls predate their places) and `held_out_span` (the two spans' intersection over union); `held_out_rescued` (`t` where the rescue pass made the held-out call) |
+| `resolution.tsv` | marker (a BUSCO; `BUSCO (all)`; `18S`, each species' best record's; a marker locus; since 2026-11-14 also `ITS` (ITS1 to ITS2) and `28S D1-D2` (the 28S' first 900 bases) of each species' best whole operon, and `COX1`, `rbcL` and `matK`, its longest whole coding sequence; since 2026-12-23 no ITS or 28S of a record labelled above species) and `shared_rank` (the rank a copy shares with its nearest copy of another species: `genus` .. `phylum`, `none`; `all`; `unmatched`: none 70% identical): `copies`, those `under_97` and `under_99` identical, the identity's quantiles (`q05` .. `q95`) |
 | `resolution_hist.tsv` | (since 2026-11-12) `resolution.tsv`'s identities themselves: per marker, the copy's species' group (`supergroup`, since 2026-11-15: each copy counted once, in its group's rows; a table before has no such column), `shared_rank` and step of 0.5 points (`identity`: the step's lower bound; `-` for `unmatched`), the `copies`; benchmarks/ works the identity that parts two ranks out of it, of all species and of each group's (`thresholds.tsv`) |
 | `rrna.tsv` | rRNA source and kind: records, median length, records holding each region, a whole 28S, an 18S intron, each confidence tier |
-| `labels.tsv` | supergroup (and `all`) and reference: its species by how they were named (`species`, `synonym`, `genus`, `none`) |
+| `labels.tsv` | supergroup (and `all`) and reference: its species by how they were named (`taxid`, `species`, `synonym`, `genus`, `upward`, `none`: `species.tsv`'s `<reference>_match`) |
+| `markers.tsv` | (since 2026-11-07) Eukore marker locus and species whose protein UniProt has in the marker set: the call's `status`, the UniProt protein nearest it (`reference`), their shared 5-mers' `recall` and `precision` and the `verdict`, as `orthodb.tsv`'s; circular in part (the species' own protein was a query); no genome of a dropped `tier` since 2026-12-23 |
 | `primers.tsv` | primer pair and supergroup (and `all`): the species with a record the pair runs on, those with one it amplifies, their share (`amplicons.tsv`; format 5); since 2026-11-17 `with_sites`, the species whose record holds both primers' sites, and `share_of_sites`, those amplified of them (a published barcode cut at its primers holds neither) |
 | `runtime.tsv` | genome timed (run since 2026-11-06): its size, bytes, BUSCOs searched, threads, seconds |
 | `stages.tsv` | step of the package stage: its seconds |
@@ -1048,7 +1053,7 @@ finished package, into a folder of its own (benchmarks/README.md). A benchmark w
 | `selection_taxa.tsv` | (since 2026-11-12) NCBI taxon with a GenBank assembly: its `taxid`, `name`, `rank`, `supergroup` (its group) and `fate` (`selection.tsv`'s), NCBI's `assemblies` of it and the `reasons`: a chosen genome's flags, or the flags that excluded an excluded taxon's assemblies, each with its assemblies where more than one (`contaminated:2`), `; ` between them. The list `selection.tsv` counts: for a reader looking a species up, the published list of the genomes left out and why, and the breadth at every rank (benchmarks/'s `breadth_ranks.tsv`) |
 | `breadth.tsv` | supergroup (and `all`): NCBI's species with an assembly, Eukore's (with a genome; with rRNA alone), another reference's (`compared`: `-` in a package since 2026-11-12; benchmarks/'s comparisons fill them), and the two's overlap |
 | `genes.tsv` | species' genome: the rank it shares with the nearest other species of BUSCO's dataset (`odb_nearest`), whether it is in the dataset itself (`odb_self`), its copies' exon and intron bases |
-| `annotation.tsv` | copy of a genome with its own annotation (NCBI's, RefSeq's or a submitter's; else Ensembl's; else TOGA2's): the annotated transcript sharing most coding bases with miniprot's model of it (also where the copy took the annotation's model, `model` the source), both's exons and introns, those exact, the coding bases each holds and shares; `source`, the annotation's (`ncbi`, `ensembl`, `toga2`, ..; last column, since 2026-11-10: until then left out of this table, though the build had it) |
+| `annotation.tsv` | copy of a genome with its own annotation (since 2026-12-23 not of a dropped `tier`; NCBI's, RefSeq's or a submitter's; else Ensembl's; else TOGA2's): the annotated transcript sharing most coding bases with miniprot's model of it (also where the copy took the annotation's model, `model` the source), both's exons and introns, those exact, the coding bases each holds and shares; `source`, the annotation's (`ncbi`, `ensembl`, `toga2`, ..; last column, since 2026-11-10: until then left out of this table, though the build had it) |
 | `flags.tsv` | supergroup, confidence and flags (as `busco/copies.tsv` writes them): copies |
 | `rrna_regions.tsv` | supergroup, source and region: records holding it, its length's quantiles; the organelle genes as source `mitochondrion` or `plastid` and region the gene (`organelle/genes.tsv`, those not partial; a COX1 with its introns) |
 | `organelle.tsv` | supergroup and organelle gene: species, and those with the gene |
@@ -1250,6 +1255,10 @@ them). `genomes.tsv`'s
   pansy *Renilla reniformis*' (GCA_900177555.1) Mycoplasmatales symbiont, its marker genes 40-78% identical to GTDB's
   nearest genus, kept in the sketch by the k-mer rule, and its simulations of the host alone gave false bacterial
   lines (near:Bacteria 0.52, Bacilli 0.19).
+  Since 2026-12-23, still format 10 (no package was built with it before): the manifest's `inputs.tools` and
+  `inputs.keep_poor_genomes`; `taxonomy/` holds `rrna/prokaryote_ssu.tsv`'s taxa too; `benchmarks/`'s ITS and 28S D1-D2
+  resolution without the records labelled above species, its `orthodb.tsv`, `markers.tsv` and `annotation.tsv`
+  without the genomes of a dropped tier.
 - 2026-11-10, no new format (optional): `reference_screen.tsv` and the manifest's `inputs.references.MIDORI2.screen`
   (and `files`), where the build was given MIDORI2 files; `species.tsv`'s `midori2` no longer names a species by a
   record the screen drops. MIDORI2's later header layout (GB273's: a tab, every NCBI rank as `rank_Name_taxid`) is

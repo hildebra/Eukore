@@ -83,6 +83,51 @@ def genome_file(folder, accession):
     return os.path.join(folder, f"{accession}.fna.gz")
 
 
+# A genome's file bears its GenBank accession whichever copy was fetched, GenBank's or RefSeq's, and a RefSeq copy may
+# be listed or withdrawn later: which of the two a file or a done genome holds is read off its sequences' names (since
+# 2026-12-23; until then the plan's was taken: a genome called from GenBank's file was published as RefSeq's)
+REFSEQ_NAME = re.compile(r"[A-Z]{2}_\w+\.\d+")     # NC_000001.11, NW_003315950.2
+INSDC_NAME = re.compile(r"[A-Z]{1,6}\d{5,}\.\d+")  # CM000663.2, JAAAAA010000001.1
+
+
+def assembly_of(accession, name, *known):
+    """The accession of the assembly a genome's sequence `name` is of: the genome's own (GenBank's), or its RefSeq
+    copy's: the first GCF_ of known (accessions fetched, the likeliest first), else GCF_ by its number. The first of
+    known where the name tells neither, or the genome is not GenBank's."""
+    known = [k for k in known if k]
+    if accession.startswith("GCA_") and REFSEQ_NAME.fullmatch(name):
+        return next((k for k in known if k.startswith("GCF_")), "GCF_" + accession[4:])
+    if accession.startswith("GCA_") and INSDC_NAME.fullmatch(name):
+        return accession
+    return known[0] if known else None
+
+
+def file_assembly(path, job, summary=None):
+    """assembly_of a job's genome file, by its first sequence (summary: its done.json, where done)."""
+    name = ""
+    if job["accession"].startswith("GCA_"):
+        with util.open_text(path) as fh:
+            name = (fh.readline()[1:].split() or [""])[0]
+    return assembly_of(job["accession"], name, job.get("fetch", job["accession"]), (summary or {}).get("fetched"))
+
+
+def results_assembly(accession, summary, loci_rows):
+    """assembly_of a done genome's results (its done.json, its loci.tsv's row dicts), None where neither tells."""
+    name = next((r["contig"] for r in loci_rows if r.get("contig") not in (None, "", "-")), "")
+    return assembly_of(accession, name, (summary or {}).get("fetched"))
+
+
+def other_file(work, job, genomes_folder):
+    """Whether a done genome's file here is of another assembly than the plan takes now. Where the genome is to be run
+    again the fetch stage fetches the plan's (eukore_build.genomes_to_fetch), and until then it stays as it is; the
+    difference alone reruns nothing. The file is opened only where done.json's `fetched` is not the plan's."""
+    summary, fetch = done_summary(work, job["accession"]) or {}, job.get("fetch", job["accession"])
+    if summary.get("fetched", fetch) == fetch:
+        return False
+    path = genome_file(genomes_folder, job["accession"])
+    return util.exists(path) and file_assembly(path, job, summary) != fetch
+
+
 def rank(row):
     """A species' assemblies' order (module docstring); lower is better."""
     flags = set(row.get("flags") or ())
@@ -374,12 +419,12 @@ def read_panel(path=PANEL):
     return out
 
 
-def intraspecific_jobs(ncbi, assemblies, refseq_rows, job_map, panel, extras=3, inside=None):
+def intraspecific_jobs(ncbi, assemblies, refseq_rows, job_map, panel, extras=3, inside=None, unavailable=()):
     """The panel species' further assemblies (since 2026-11-07; the barcode gap, intraspecific.py) -> {accession:
     job} (why "intraspecific"): of each panel species with a genome in job_map, up to its number (panel's, else extras)
     of its other assemblies, by Eukore's ranking (NCBI's flagged ones last; never one it excludes), each of another
     BioSample, strain and isolate than the species' genome and those taken. They are runs of their own: job_map keeps
-    one genome per species."""
+    one genome per species. unavailable: jobs()'."""
     refseq = {r["paired"]: r for r in refseq_rows if r.get("paired", "na").startswith("GCA_")}
     reps = representatives(assemblies, ncbi, inside, keep_excluded=False)
     by_species = {int(j["species_taxid"]): j for j in job_map.values()}
@@ -399,7 +444,7 @@ def intraspecific_jobs(ncbi, assemblies, refseq_rows, job_map, panel, extras=3, 
                 break
             if row["accession"] == rep["accession"] or any(same_sample(row, s) for s in seen):
                 continue
-            job = job_of(ncbi, row, "intraspecific", sp, refseq)
+            job = job_of(ncbi, row, "intraspecific", sp, refseq, unavailable=unavailable)
             if job:
                 out[row["accession"]] = job
                 seen.append(row)
@@ -897,8 +942,9 @@ def _alive(pid):
 
 
 def claim_live(path):
-    """Whether a genome's claim file is held: by a process alive on this host, or by another host's touched within
-    CLAIM_STALE (a run touches its claim every CLAIM_BEAT seconds)."""
+    """Whether a genome's claim file is held: touched within CLAIM_STALE (a run touches its claim every CLAIM_BEAT
+    seconds) and, where it is this host's, by a process alive (since 2026-12-23 both: a killed run's number may be
+    another process' by now, and its genome was held as long as that one lived)."""
     try:
         with open(path) as fh:
             host, pid = fh.read().split()
@@ -910,9 +956,7 @@ def claim_live(path):
             return time.time() - os.path.getmtime(path) < 60
         except OSError:
             return False
-    if host == socket.gethostname():
-        return _alive(int(pid))
-    return age < CLAIM_STALE
+    return age < CLAIM_STALE and (host != socket.gethostname() or _alive(int(pid)))
 
 
 TAKE_STALE = 60  # a takeover's lock (claim) older than this is a killed process': removed for the next try
@@ -1126,7 +1170,8 @@ def run(args):
     (store.py) -> (accession, summary or None, why it is not done or None).
     The rRNA and the metadata, which read the genome alone on one core each, run beside the locus calls (since
     2026-11-08: after them, the job's other threads idle). A run again for better gene models alone (job["rerun"]
-    "annotation") keeps the done folder's rRNA and held-out calls, which do not depend on them."""
+    "annotation") keeps the done folder's rRNA and held-out calls, which do not depend on them, where they were made
+    from this same assembly's file (file_assembly); else all is made anew."""
     job, settings = args
     acc = job["accession"]
     path = job.get("path") or genome_file(settings["genomes"], acc)
@@ -1219,7 +1264,11 @@ def _run(job, settings, path, folder, tmp, side, scratch=None):
     scratch = scratch or tmp
     acc = job["accession"]
     started = time.time()  # the run's own time, the fetch left out (benchmarks.py's runtime.tsv)
-    before = done_summary(settings["work"], acc) if job.get("rerun") == "annotation" else None
+    before = done_summary(settings["work"], acc)
+    fetched = file_assembly(path, job, before)
+    # results of another assembly's file (its RefSeq copy listed since the run, ...): none of them kept (2026-12-23)
+    same = before is not None and results_assembly(acc, before, store.table(folder, "loci.tsv")) in (None, fetched)
+    before = before if same and job.get("rerun") == "annotation" else None
     odb = odb_of(settings)
     rrna_job = None
     # records of a species without an assembly: no genome's rRNA; a transcriptome's since 2026-11-14 (tsa_rrna: until
@@ -1234,12 +1283,12 @@ def _run(job, settings, path, folder, tmp, side, scratch=None):
             rrna_job = side.submit(settings["rrna"], path, job, tmp)
     meta_job = None
     if not job.get("path"):  # the assembly's metadata while it is here (metadata.py); a failure the pass tries again
-        for name in (metadata_mod.STATS, metadata_mod.ORGANELLE, metadata_mod.SKETCH):  # a run again: its own kept
-            store.extract(folder, name, os.path.join(tmp, name))
+        if same and metadata_mod.described(folder) in (None, fetched):  # a run again: its own kept
+            for name in (metadata_mod.STATS, metadata_mod.ORGANELLE, metadata_mod.SKETCH):
+                store.extract(folder, name, os.path.join(tmp, name))
         want = metadata_mod.missing(tmp, settings.get("sourmash"))
         if want:
-            meta_job = side.submit(metadata_mod.describe, path, tmp, acc, job.get("fetch", acc),
-                                   settings.get("sourmash"), want)
+            meta_job = side.submit(metadata_mod.describe, path, tmp, acc, fetched, settings.get("sourmash"), want)
     queries = odb.queries(job["lineage"], settings["odb_lineages"])
     gff, report, source = annotation_of(job, settings)
     taken = (gff, report)
@@ -1349,7 +1398,7 @@ def _run(job, settings, path, folder, tmp, side, scratch=None):
         if clades:
             held["ranks"] = clades
     from . import __version__  # noqa: PLC0415
-    summary = {"accession": acc, "fetched": job.get("fetch", acc), "why": job["why"], "loci": taken_loci,
+    summary = {"accession": acc, "fetched": fetched, "why": job["why"], "loci": taken_loci,
                "genome_record": GENOME_RECORD, "eukore": __version__,  # what made its calls (since 2026-11-09)
                "cds_check": dict(collections.Counter(r.get("cds_check", "-") for r in got["loci"].values()
                                                      if r["status"] != "Missing")),
@@ -1359,8 +1408,9 @@ def _run(job, settings, path, folder, tmp, side, scratch=None):
                "rescue": rescue_of(settings)["rescue_missing"],
                "rescued": sum(1 for r in got["loci"].values() if r.get("rescued")),
                "annotated": bool(gff), "annotation": source if gff else "-",
-               # the sources asked before the one taken (all, where none had one): none (better_annotation)
-               "annotation_none": [] if gff is False else annotation_mod.none_before(job, source if gff else None),
+               # the sources before the one taken (all, where none had one) found to have none (better_annotation)
+               "annotation_none": [] if gff is False else annotation_mod.none_before(
+                   job, source if gff else None, annotation_mod.noted_none(settings["genomes"], acc)),
                "annotated_models": sum(1 for r in got["loci"].values() if r.get("model", "miniprot") != "miniprot"),
                "queries": settings.get("queries_digest") or "-",  # Eukore's own queries it took (since 2026-11-14)
                "tiara": tiara}  # done, failed (backfill tries again), none (no tiara), - (a transcriptome)
@@ -1677,7 +1727,8 @@ def rerun_for_annotation(work, job, genomes_folder, may_fetch):
     """Whether a done genome is to be run again for better gene models (better_annotation): its genome on disk and
     the better annotation beside it, or one the run may fetch."""
     better = better_annotation(work, job)
-    if not better or not os.path.isfile(job.get("path") or genome_file(genomes_folder, job["accession"])):
+    if not better or not os.path.isfile(job.get("path") or genome_file(genomes_folder, job["accession"])) \
+            or other_file(work, job, genomes_folder):
         return False
     if may_fetch:
         return True
@@ -1825,18 +1876,21 @@ def clade_held_out(path, job, settings, odb, folder, scratch, rank, earlier=None
 
 def prune(genomes_folder, work, keep_bytes, protected=(), first=()):
     """The kept genomes cut back to keep_bytes once done (since 2026-11-05): `protected` accessions (a host's) kept
-    whatever their size, then `first` (the model species'), then the smallest; a genome not done yet kept (pending);
-    the rest deleted -> [(accession, bytes, status)], written as genomes_folder/manifest.tsv. A genome's annotation,
-    assembly report and notes stay: small, and its rerun needs them. The files' sizes and whether each is done are
-    asked READ_THREADS at once (since 2026-12-09: one after another, the 2026-11-17 build's ~33,000 on the shared file
-    system in 14 minutes at no core)."""
+    whatever their size, then `first` (the model species'), then the smallest; a genome not done yet, or whose rRNA
+    extraction failed (since 2026-12-23: deleted, backfill could not try it again), kept (pending); the rest deleted ->
+    [(accession, bytes, status)], written as genomes_folder/manifest.tsv. A genome's annotation, assembly report and
+    notes stay: small, and its rerun needs them. The files' sizes and whether each is done are asked READ_THREADS at
+    once (since 2026-12-09: one after another, the 2026-11-17 build's ~33,000 on the shared file system in 14 minutes
+    at no core)."""
     files = [f for f in os.listdir(genomes_folder) if f.endswith(".fna.gz")] if os.path.isdir(genomes_folder) else []
     accessions = [f[:-len(".fna.gz")] for f in files]
 
     def looked(acc):
         # an rRNA donor extracted is done too (since 2026-11-16: deleted at once, whatever the room, and fetched again
         # by its rerun)
-        return os.path.getsize(genome_file(genomes_folder, acc)), is_done(work, acc) or donor_done(work, acc)
+        summary = done_summary(work, acc)
+        done = donor_done(work, acc) if summary is None else not summary.get("rrna_failed")
+        return os.path.getsize(genome_file(genomes_folder, acc)), done
     facts = dict(zip(accessions, util.threaded(looked, accessions)))
     order = [(0 if acc in protected else 1 if acc in first else 2, facts[acc][0], acc) for acc in accessions]
     kept, rows = 0, []

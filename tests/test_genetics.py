@@ -13,7 +13,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from eukore import align, codecheck, gencode, introns, util  # noqa: E402
+from eukore import align, codecheck, gencode, introns, qc, util  # noqa: E402
 import fixtures as fx  # noqa: E402
 
 AMINO = "ACDEFGHIKLMNPQRSTVWY"
@@ -100,6 +100,16 @@ class IntronTest(unittest.TestCase):
         (row,) = introns.of_copy(copy, [("exon", 0, 7), ("frameshift", 2, 3), ("intron", 7, b),
                                         ("exon", b, len(copy))])
         self.assertEqual((row["phase"], row["aa_position"]), (0, 2))
+        # an annotation's gap of one base in the CDS (since 2026-12-23): a frameshift inside one exon, no intron; its
+        # coding sequence the same
+        feats = [("exon", 0, 2), ("intron", 2, 3), ("exon", 3, 7), ("intron", 7, b), ("exon", b, len(copy)),
+                 ("gap", 9, 10)]
+        got = introns.mended(feats)
+        self.assertEqual(got, [("exon", 0, 7), ("exon", b, len(copy)), ("frameshift", 2, 3), ("intron", 7, b),
+                               ("gap", 9, 10)])
+        self.assertEqual(qc.spliced(copy, got), qc.spliced(copy, feats))
+        self.assertEqual([r["length"] for r in introns.of_copy(copy, got)], [b - 7])
+        self.assertIs(introns.mended(got), got)
 
     def test_sites(self):
         rows = [dict(hmm_position=10, phase=0)] * 3 + [dict(hmm_position=11, phase=0), dict(hmm_position=10, phase=1),
