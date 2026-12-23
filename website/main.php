@@ -3,6 +3,9 @@
 require __DIR__ . '/config.php';
 require __DIR__ . '/inc/data.php';
 $page = $_GET['site'] ?? '';
+if (!is_string($page)) {  // main.php?site[]=x
+    $page = '';
+}
 if (!array_key_exists($page, PAGES)) {
     http_response_code(404);
     $page = 'missing';

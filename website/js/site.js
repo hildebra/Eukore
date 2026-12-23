@@ -186,11 +186,17 @@
         var q = search.value.trim().toLowerCase();
         results.textContent = '';
         if (q.length < 2) { results.hidden = true; return; }
-        var hits = [];
-        for (var j = 0; j < index.length && hits.length < 40; j++) {
-          if (index[j].key.indexOf(q) >= 0) hits.push(index[j]);
+        // the taxon of that name first, then the names that start so, then those that hold it, each by rank: every
+        // taxon looked at before 40 are kept ("mus" is in 7,588 names, the genus Mus not among the tree's first 40)
+        var found = [];
+        for (var j = 0; j < index.length; j++) {
+          var at = index[j].key.indexOf(q);
+          if (at < 0) continue;
+          var place = (at > 0 ? 2 : index[j].key === q ? 0 : 1) * ranks.length + index[j].node[1];
+          var same = found[place] || (found[place] = []);
+          if (same.length < 40) same.push(index[j]);
         }
-        hits.sort(function (a, b) { return (a.key.indexOf(q) !== 0) - (b.key.indexOf(q) !== 0) || a.node[1] - b.node[1]; });
+        var hits = [].concat.apply([], found.filter(Boolean)).slice(0, 40);
         if (!hits.length) results.appendChild(el('p', null, 'No taxon of this release is named so.'));
         hits.forEach(function (h) {
           var b = el('button', null, h.node[0] + ' ');
