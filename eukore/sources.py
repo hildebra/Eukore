@@ -23,13 +23,25 @@ ASSEMBLIES_URL = "https://ftp.ncbi.nlm.nih.gov/genomes/genbank"
 ASSEMBLY_GROUPS = ("fungi", "protozoa", "plant", "invertebrate", "vertebrate_mammalian", "vertebrate_other")
 
 
+def is_page(path):
+    """Whether a file is an HTML page: a host in maintenance serves one with status 200 for any file asked of it."""
+    with open(path, "rb") as fh:
+        return fh.read(512).lstrip(b"\xef\xbb\xbf \t\r\n").lower().startswith((b"<!doctype html", b"<html"))
+
+
 def download(url, dest, md5=None):
-    """A file fetched whole (util.fetch_file) and, with an md5, checked -> raises where it did not arrive."""
-    why = util.fetch_file(url, dest, gzip_check=False)
+    """A file fetched whole (util.fetch_file) and checked, against md5 where given and for a page served in its place
+    (is_page; a url ending in / or a dest .html asks for one) -> raises where it did not arrive. Checked before it
+    takes dest's place (since 2026-12-23), so that a dest there stays as it was."""
+    page = url.endswith("/") or dest.endswith(".html")
+
+    def check(path):
+        if md5 and util.md5(path) != md5:
+            return f"MD5 {util.md5(path)}, {md5} expected"
+        return "" if page or not is_page(path) else "an HTML page served in its place (the host in maintenance?)"
+    why = util.fetch_file(url, dest, gzip_check=False, check=check)
     if why:
         raise OSError(f"{url}: {why}")
-    if md5 and util.md5(dest) != md5:
-        raise OSError(f"{dest}: MD5 {util.md5(dest)}, {md5} expected")
 
 
 # No eukaryote's nuclear genome is smaller (microsporidia's, the smallest, are ~2.2 Mb): GenBank has records of 500-600

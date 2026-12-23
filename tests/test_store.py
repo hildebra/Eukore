@@ -84,6 +84,26 @@ class StoreTest(unittest.TestCase):
             with open(os.path.join(folder, ".host-1.fcs.tsv.partial"), "w") as fh:  # a killed change's
                 fh.write("half")
             self.assertEqual(store.pack(folder), folder + ".zip")
+            # a read that fails for a moment (too many open files, a stale handle) is tried again, one that goes on
+            # failing is raised (since 2026-12-23: both read as a genome without results)
+            real, left = zipfile.ZipFile, []
+
+            def failing(*args, **kw):
+                if left:
+                    left.pop()
+                    raise OSError(24, "Too many open files")
+                return real(*args, **kw)
+            with mock.patch.object(store, "RETRIES", (0, 0)), mock.patch.object(store.zipfile, "ZipFile", failing):
+                for look in (lambda: store.members(folder, wanted), lambda: store.snapshot(folder),
+                             lambda: store.read(folder, "loci.tsv")):
+                    store.close()
+                    left[:] = [1, 1]
+                    self.assertIsNotNone(look())
+                    store.close()
+                    left[:] = [1, 1, 1]
+                    self.assertRaises(OSError, look)
+                    self.assertEqual(left, [])
+            store.close()
             # one file in place of the folder, read as it was; its stamp the same (a pack is no new result)
             self.assertEqual(os.listdir(os.path.join(work, "done")), ["G1.zip"])
             self.assertTrue(store.is_packed(folder))

@@ -30,6 +30,7 @@ from . import util
 EXT = ".zip"
 KEEP_OPEN = 4    # zips kept open by a process: a genome's tables are read one after another (package.collect)
 LOCK_STALE = 120  # a change's lock older than this is a killed process': taken over (a change takes a second)
+RETRIES = (1, 5, 20)  # seconds before a read that failed is tried again (_tried)
 _LOCK = threading.RLock()
 _OPEN = collections.OrderedDict()  # {zip path: ((mtime ns, bytes, inode), ZipFile)}
 
@@ -60,6 +61,23 @@ def exists(folder):
     return is_packed(folder) or os.path.isdir(folder)
 
 
+NOT_THERE = (FileNotFoundError, NotADirectoryError)
+
+
+def _tried(look):
+    """look()'s result. A read that fails otherwise than by the file not being there (too many open files, a stale
+    handle, the shared file system busy) is tried again after RETRIES' seconds, then raised (since 2026-12-23: until
+    then it read as a genome without results, which the package left out unsaid)."""
+    for wait in RETRIES:
+        try:
+            return look()
+        except NOT_THERE:
+            raise
+        except OSError:
+            time.sleep(wait)
+    return look()
+
+
 def _forget(path):
     old = _OPEN.pop(path, None)
     if old is not None:
@@ -68,11 +86,11 @@ def _forget(path):
 
 def _zip(folder):
     """The folder's zip, open for reading (kept open while the file is the same: its time, size and inode), or None
-    where the genome is not packed. Called under _LOCK."""
+    where the genome is not packed, or its zip is no whole one. Called under _LOCK."""
     path = packed(folder)
     try:
         st = os.stat(path)
-    except OSError:
+    except NOT_THERE:
         _forget(path)
         return None
     signature = (st.st_mtime_ns, st.st_size, st.st_ino)
@@ -83,7 +101,7 @@ def _zip(folder):
     _forget(path)
     try:
         opened = zipfile.ZipFile(path)
-    except (OSError, zipfile.BadZipFile):
+    except (*NOT_THERE, zipfile.BadZipFile):
         return None
     _OPEN[path] = (signature, opened)
     while len(_OPEN) > KEEP_OPEN:
@@ -99,19 +117,25 @@ def close():
 
 
 def _of(folder, from_zip, from_folder, none):
-    """A read of the genome in the form it has: from_zip(its open zip), else from_folder() (OSError: none). A folder
-    packed between the two looks (another build's pack) is read from its zip."""
-    for _again in range(2):
-        with _LOCK:
-            z = _zip(folder)
-            if z is not None:
-                return from_zip(z)
-        try:
-            return from_folder()
-        except OSError:
-            if not is_packed(folder):
-                break
-    return none
+    """A read of the genome in the form it has: from_zip(its open zip), else from_folder() (not there: none). A folder
+    packed between the two looks (another build's pack) is read from its zip. Any other failure: _tried."""
+    def look():
+        for _again in range(2):
+            with _LOCK:
+                z = _zip(folder)
+                if z is not None:
+                    try:
+                        return from_zip(z)
+                    except OSError:  # its handle may be stale: opened anew
+                        _forget(packed(folder))
+                        raise
+            try:
+                return from_folder()
+            except NOT_THERE:
+                if not is_packed(folder):
+                    break
+        return none
+    return _tried(look)
 
 
 def names(folder):
@@ -212,23 +236,35 @@ def snapshot(folder, name="done.json"):
     results. Read without the process' lock and its open zips (since 2026-11-11), so that many threads read many
     genomes at once: a plan's reads of some 30,000 genomes wait on the shared file system, one at a time half an hour
     with 32 builds reading together."""
-    for _again in range(2):
-        try:
-            with zipfile.ZipFile(packed(folder)) as z:
-                info = z.NameToInfo.get(name)
-                return set(z.namelist()), None if info is None else z.read(info), None if info is None else info.CRC
-        except FileNotFoundError:
-            pass
-        except (OSError, zipfile.BadZipFile):
-            return None
-        try:
-            files = {n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n))}
-            data = _file(os.path.join(folder, name)) if name in files else None
-            return files, data, None if data is None else zlib.crc32(data)
-        except OSError:
-            if not is_packed(folder):  # neither form; else packed between the two looks: its zip read
+    def from_zip(z):
+        info = z.NameToInfo.get(name)
+        return set(z.namelist()), None if info is None else z.read(info), None if info is None else info.CRC
+
+    def from_folder(files):
+        data = _file(os.path.join(folder, name)) if name in files else None
+        return files, data, None if data is None else zlib.crc32(data)
+    return _look(folder, from_zip, from_folder)
+
+
+def _look(folder, from_zip, from_folder):
+    """snapshot's and members' one look: from_zip(the genome's zip), else from_folder(the names of its files), or None
+    where it has neither form, or a zip that is no whole one. Any other failure: _tried."""
+    def look():
+        for _again in range(2):
+            try:
+                with zipfile.ZipFile(packed(folder)) as z:
+                    return from_zip(z)
+            except NOT_THERE:
+                pass
+            except zipfile.BadZipFile:
                 return None
-    return None
+            try:
+                return from_folder({n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n))})
+            except NOT_THERE:
+                if not is_packed(folder):  # neither form; else packed between the two looks: its zip read
+                    return None
+        return None
+    return _tried(look)
 
 
 def members(folder, wanted):
@@ -236,21 +272,8 @@ def members(folder, wanted):
     threads read many genomes at once; since 2026-11-11 the package stage's passes over every genome, until then one
     genome after another) -> {name: its bytes, or None where the genome has none of the name}, or None where it has no
     results."""
-    for _again in range(2):
-        try:
-            with zipfile.ZipFile(packed(folder)) as z:
-                return {n: z.read(z.NameToInfo[n]) if n in z.NameToInfo else None for n in wanted}
-        except FileNotFoundError:
-            pass
-        except (OSError, zipfile.BadZipFile):
-            return None
-        try:
-            files = {n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n))}
-            return {n: _file(os.path.join(folder, n)) if n in files else None for n in wanted}
-        except OSError:
-            if not is_packed(folder):  # neither form; else packed between the two looks: its zip read
-                return None
-    return None
+    return _look(folder, lambda z: {n: z.read(z.NameToInfo[n]) if n in z.NameToInfo else None for n in wanted},
+                 lambda files: {n: _file(os.path.join(folder, n)) if n in files else None for n in wanted})
 
 
 def _method(name):

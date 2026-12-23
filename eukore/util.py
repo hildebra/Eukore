@@ -558,7 +558,8 @@ def fetch_part(path):
     return f"{path}.{socket.gethostname()}-{os.getpid()}.part"
 
 
-def fetch_file(url, dest, attempts=None, gzip_check=True, scratch=None, checker=None, times=None, headers=None):
+def fetch_file(url, dest, attempts=None, gzip_check=True, scratch=None, checker=None, times=None, headers=None,
+               check=None):
     """Downloads url to dest (by curl where there, else urllib): "" if it arrived whole (the length it announced, and, a
     gzip file, gzip reads it to its end), else why not. A missing file ("not found") or another refusal (HTTP 4xx but
     429) is not asked for again; other failures are (ATTEMPTS times), after growing waits, or as long as the server
@@ -568,7 +569,8 @@ def fetch_file(url, dest, attempts=None, gzip_check=True, scratch=None, checker=
     gzip check runs in (a core of its own), else this thread; times: a dict (a Counter) its seconds of transfer, check
     (with its wait for the checker) and copy (from scratch) are added to, and the bytes of the file it placed;
     headers: the request's others (an API key's: by urllib, never on curl's command line, where other users of the
-    node could read it)."""
+    node could read it); check: a function of the arrived file's path -> why it is not what was asked for, or "": it
+    then never takes dest's place, and is asked for again (since 2026-12-23)."""
     why, asked = "", 0.0
     times = collections.Counter() if times is None else times
     beside = fetch_part(dest)
@@ -599,6 +601,9 @@ def fetch_file(url, dest, attempts=None, gzip_check=True, scratch=None, checker=
                     checker.submit(gzip_whole, part, GZIP_TEST).result()
                 else:
                     gzip_whole(part, GZIP_TEST)
+            why = check(part) if check else ""
+            if why:
+                continue
             times["check"] += time.monotonic() - started
             started, size = time.monotonic(), os.path.getsize(part)
             if scratch:  # another file system: copied beside dest, then renamed into place
@@ -816,10 +821,15 @@ def _parents_state(environ, tempdir, threads):
     _BGZF_POOL.update(threads=threads, pid=None, executor=None)
 
 
+class WorkerDied(SystemExit):
+    """A process_pool's worker died: the build's end, unless a step the package can go without catches it (since
+    2026-12-23: those catch Exception, which a SystemExit is not)."""
+
+
 @contextlib.contextmanager
 def process_pool(workers, method=None):
     """A pool of `workers` processes (concurrent.futures'; since 2026-11-08). A worker that dies (killed by the OOM
-    killer or SLURM, a crash in a C library) breaks the pool: the build stops (SystemExit), a rerun goes on; until then
+    killer or SLURM, a crash in a C library) breaks the pool: the build stops (WorkerDied), a rerun goes on; until then
     multiprocessing.Pool lost its task and the build waited for it forever. On any other error or a stop (Ctrl-C) the
     workers are ended, not waited for, and the tools they started with them (_end_workers). This process'
     idle compression threads ended first (bgzf_quiet; since 2026-11-10).
@@ -840,7 +850,7 @@ def process_pool(workers, method=None):
         yield pool
     except concurrent.futures.BrokenExecutor as e:
         _end_workers(pool)
-        raise SystemExit(f"a worker process died ({e}): killed for memory? Rerun to go on; work done is kept") from e
+        raise WorkerDied(f"a worker process died ({e}): killed for memory? Rerun to go on; work done is kept") from e
     except BaseException:
         _end_workers(pool)
         raise

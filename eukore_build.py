@@ -126,6 +126,7 @@ def fetch_sources(src_dir, groups, ksgp_tax=None, refresh=False, midori2=True, g
             if refresh or not os.path.isfile(dest):
                 say(f"NCBI: fetching {kind}'s {group} assembly table")
                 try:
+                    # (a page a host serves in the table's place is refused, the old table kept: sources.download)
                     sources.download(f"{base}/{group}/assembly_summary.txt", dest)
                 except OSError as e:
                     if not os.path.isfile(dest):
@@ -633,7 +634,7 @@ def sketch_made(opts, inputs, stages, share=None, marker_share=None):
                 # shared with the helper nodes (--qc_helpers; since 2026-12-09), each genome under its claim
                 contig_rows = prokaryote_screen.screen_all_contigs(
                     opts.work, [(a, p) for _k, a, p in rows], opts.sources, opts.threads, say, share=share)
-            except Exception as e:  # noqa: BLE001  the sketch is made without it
+            except (Exception, util.WorkerDied) as e:  # noqa: BLE001  the sketch is made without it
                 say(f"WARNING: prokaryote contig screen failed ({type(e).__name__}: {e}): protal's sketch made "
                     "without its contigs left out")
                 contig_rows = None
@@ -650,7 +651,7 @@ def sketch_made(opts, inputs, stages, share=None, marker_share=None):
                     say(f"WARNING: prokaryote markers: no marker screen ({marker_state}): the contigs judged by "
                         "the k-mer rule alone")
                     marker_state = None
-            except Exception as e:  # noqa: BLE001  the sketch is made without it
+            except (Exception, util.WorkerDied) as e:  # noqa: BLE001  the sketch is made without it
                 say(f"WARNING: prokaryote marker screen failed ({type(e).__name__}: {e}): the contigs judged by the "
                     "k-mer rule alone")
                 found = marker_state = None
@@ -672,7 +673,7 @@ def sketch_made(opts, inputs, stages, share=None, marker_share=None):
                 inputs["binary"], None, None, opts.work, inputs["kmers"], inputs["mb"], opts.threads, (), say,
                 inputs["exponent"], memory=getattr(opts, "memory", None), contigs=contigs,
                 table=(rows, inputs["missing"]))
-        except Exception as e:  # noqa: BLE001  the package is written without it
+        except (Exception, util.WorkerDied) as e:  # noqa: BLE001  the package is written without it
             say(f"WARNING: protal sketch failed ({type(e).__name__}: {e}): no protal sketch in the package")
             return None, None, screened
     return path, about, screened
@@ -721,6 +722,7 @@ def protal_step(opts, collected, stages, screen_state=None, job=None):
 SKETCH_JOB_FOLDER = "job"          # WORK/protal_sketch/job/: the final job's request to the sketch job, the job's id
 SKETCH_REQUEST, SKETCH_END, SKETCH_ID = "request.json", "end.json", "job.json"  # and its end (SketchJob)
 SKETCH_POLL = 60                   # seconds between the final job's looks at the sketch job
+SKETCH_HELD = util.RUN_STALE + 2 * util.RUN_BEAT  # seconds the sketch job waits for another's lock (sketch_stage)
 SKETCH_LIVE = ("RUNNING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STAGE_OUT", "RESIZING", "UNKNOWN")  # under
 # way (squeue's states; UNKNOWN: squeue failed, asked again); PENDING: not started; any other: ended
 
@@ -829,20 +831,25 @@ def json_into(path, value):
     os.replace(util.part_of(path), path)
 
 
-def slurm_state(job):
-    """A SLURM job's state as squeue says it (PENDING, RUNNING, COMPLETED, ...), None where squeue no longer lists it,
-    UNKNOWN where squeue failed otherwise (the controller busy: asked again)."""
+def slurm_states(job):
+    """A SLURM job's state as squeue says it (PENDING, RUNNING, COMPLETED, ...), of an array each of its tasks' -> a
+    list, empty where squeue no longer lists it; UNKNOWN where squeue failed otherwise (the controller busy: asked
+    again)."""
     if not (job and job.isdigit() and shutil.which("squeue")):
-        return None
+        return []
     try:
         run = subprocess.run(["squeue", "-h", "-j", job, "-o", "%T"], capture_output=True, text=True, check=False,
                              timeout=120)
     except (OSError, subprocess.SubprocessError):
-        return "UNKNOWN"
+        return ["UNKNOWN"]
     if run.returncode and "invalid job id" not in (run.stderr or "").lower():
-        return "UNKNOWN"
-    states = [s.strip() for s in run.stdout.splitlines() if s.strip()] if run.returncode == 0 else []
-    return states[0] if states else None
+        return ["UNKNOWN"]
+    return [s.strip() for s in run.stdout.splitlines() if s.strip()] if run.returncode == 0 else []
+
+
+def slurm_state(job):
+    """The state of a SLURM job that is no array (slurm_states), None where squeue no longer lists it."""
+    return next(iter(slurm_states(job)), None)
 
 
 def sketch_stage(opts):
@@ -856,7 +863,20 @@ def sketch_stage(opts):
     end = dict(token=asked.get("token"), state="failed", host=socket.gethostname(),
                job=os.environ.get("SLURM_JOB_ID"))
     try:
-        with util.single_run(opts.work, "sketch"):
+        with contextlib.ExitStack() as held:
+            # a cancelled or requeued sketch job's lock (another node's) reads as held until util.RUN_STALE after its
+            # last touch: waited for (since 2026-12-23: this job then ended at once, both screens and the sketch left
+            # to the final job)
+            until = time.time() + SKETCH_HELD
+            while True:
+                try:
+                    held.enter_context(util.single_run(opts.work, "sketch"))
+                    break
+                except util.RunHeld as e:
+                    if time.time() > until:
+                        raise
+                    say(f"--stage sketch: {e}: waited for, {util.duration(until - time.time())} at most")
+                    time.sleep(SKETCH_POLL)
             stages = []
             # the genomes shared with the final job's helper array where it has one (they take a pass' tasks when no
             # search waits), none started here
@@ -1039,11 +1059,14 @@ VOLATILE = {"-t", "--threads", "-j", "--jobs", "--memory_gb", "--local_tmp", "--
 def process_fingerprint(opts, src_dir, argv):
     """What a --genomes_only task's work depends on, as a digest (since 2026-11-16): the steps' MAJORs
     (versions.digest; until 2026-11-19 the text of every module, so that any edit made the array's tasks plan again),
-    the options (VOLATILE's left out), the VEuPathDB key's presence, the sources' files (their names, sizes and times:
-    a fetch that changes one, the taxdump, the tables, changes it), WORK's own queries and unavailable genomes, and the
-    genomes folder's files (a genome fetched since)."""
+    the code's own tables (data/, since 2026-12-23: the model species, the panel, the markers), the options (VOLATILE's
+    left out), the VEuPathDB key's presence, the sources' files (their names, sizes and times: a fetch that changes
+    one, the taxdump, the tables, changes it), WORK's own queries and unavailable genomes, and the genomes folder's
+    files (a genome fetched since)."""
     h = hashlib.sha1()
     h.update(f"steps\t{versions.digest()}\n".encode())
+    for name in sorted(os.listdir(sources.DATA)):
+        h.update(f"data\t{name}\t{util.md5(os.path.join(sources.DATA, name))}\n".encode())
     args, skip = [], False
     for a in argv:
         if skip:
@@ -1316,11 +1339,9 @@ class HelperPool:
         return bool(job) and job.isdigit() and bool(shutil.which("squeue"))
 
     def running(self):
-        if not self.tracked(self.job):
-            return False
-        run = subprocess.run(["squeue", "-h", "-j", self.job, "-o", "%T"], capture_output=True, text=True,
-                             check=False)
-        return run.returncode == 0 and any(s.strip() in HELPER_STATES for s in run.stdout.splitlines())
+        # (UNKNOWN, the controller busy: taken as running since 2026-12-23, else a second array was submitted beside
+        # the first, which nothing cancelled)
+        return self.tracked(self.job) and any(s in (*HELPER_STATES, "UNKNOWN") for s in slurm_states(self.job))
 
     def __call__(self, n, folder, what="loci to search"):
         """The helpers of n searches (or a pass' tasks: what) whose inputs are in folder -> the function the search
@@ -1639,10 +1660,13 @@ def published_known(cache_dir, reads):
     digest)} of the reads its line names with (a line since 2026-11-08) their sequence's digest: a source's new release
     with a read changed under its name has it annotated again."""
     stem = os.path.join(cache_dir, PUBLISHED_REGIONS[:-len(".tsv")])
+    digests = {n: read_digest(s) for n, s, *_ in reads}
     known = {}
     for path in [stem + ".tsv"] + sorted(glob.glob(glob.escape(stem) + ".*.tsv")):
-        known.update(read_regions(path))
-    return {n: known[n] for n, s, *_ in reads if n in known and known[n][3] in (None, read_digest(s))}
+        # a changed read's line of before left out here (since 2026-12-23: after the files were merged, so that an old
+        # line of a file read later hid the read's own)
+        known.update((n, got) for n, got in read_regions(path).items() if n in digests and got[3] in (None, digests[n]))
+    return known
 
 
 def published_batches(reads, ncbi):
@@ -2214,10 +2238,13 @@ def reference_screen(opts, src_dir, ncbi):
         say(f"WARNING: no {opts.minimap2 if not minimap2 else 'vsearch'}: MIDORI2's records not screened "
             "(eukore/refscreen.py), every one names its species")
         return None
-    release = os.path.join(organelle_mod.folder_of(src_dir), "release.txt")
+    # RefSeq's release as organelle.refseq_genes keys its genes: its files' sizes and the parser's rules and version
+    # (since 2026-12-23; its list of names alone until then, the same in every release)
+    release = organelle_mod.release_files(src_dir)
     # since 2026-11-16 each species' longest realistic record of each gene alone (organelle.midori2_choice)
     stamp = [refscreen.VERSION, util.md5(os.path.join(src_dir, "taxdump.tar.gz")),
-             util.md5(release) if os.path.isfile(release) else "-"] + [util.md5(p) for p in opts.midori2] + \
+             f"{organelle_mod.release_sizes(release)}{organelle_mod.rules_text()}{organelle_mod.CACHE_VERSION}"
+             if release else "-"] + [util.md5(p) for p in opts.midori2] + \
         [f"choice{organelle_mod.CHOICE_RECORD}:{sorted(organelle_mod.MIDORI2_LENGTHS.items())}"]
     folder = os.path.join(opts.work, "reference_screen", hashlib.md5(",".join(stamp).encode()).hexdigest()[:10])
     kept, chosen_file = os.path.join(folder, "counts.json"), os.path.join(folder, "chosen.tsv")
@@ -2371,7 +2398,7 @@ def measure(part, opts, src_dir, ncbi, collected, vsearch, stages, fates=None, r
                               # the 18S resolution's search reported, kept and shared (since 2026-11-14)
                               progress=functools.partial(progress_of, opts, unit=""),
                               searches=qc_searches(opts, "benchmarks", prune=False) if vsearch else None)
-    except Exception as e:  # noqa: BLE001
+    except (Exception, util.WorkerDied) as e:  # noqa: BLE001
         say(f"WARNING: the benchmarks failed ({type(e).__name__}: {e}): the package is written without them")
         shutil.rmtree(os.path.join(part, benchmarks.FOLDER), ignore_errors=True)
         return None
@@ -2882,6 +2909,11 @@ def _main(argv, held):
         say(warning)
     # every compressed file BGZF, its blocks compressed on the run's threads (since 2026-11-09)
     util.compression_threads(opts.threads)
+    # the tools' and Python's temporary files in --local_tmp too (the workers inherit it), in every stage (since
+    # 2026-12-23; the process and package stages' alone until then: the sketch job's DIAMOND wrote to /tmp)
+    if opts.scratch:
+        os.makedirs(opts.scratch, exist_ok=True)
+        os.environ["TMPDIR"] = tempfile.tempdir = os.path.abspath(opts.scratch)
     if opts.stages == ("release",):  # the website's data and the downloads of a finished package (since 2026-11-09)
         release_mod.write(os.path.join(opts.out, f"Eukore_{opts.version}"), os.path.join(opts.out, "release"), say,
                           threads=opts.threads)  # the downloads made at once (since 2026-11-10: one after another)
@@ -2972,8 +3004,6 @@ def _main(argv, held):
         # a process with threads is not forked), its .part file in --local_tmp
         checker = concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
         how = {"scratch": opts.scratch, "checker": checker}
-        if opts.scratch:
-            os.makedirs(opts.scratch, exist_ok=True)
         # killed runs' downloads (and TOGA2 .2bit files a killed conversion left), untouched for a day: not those of
         # another run downloading now (since 2026-11-08: every .part was deleted, a running download's too)
         for leftover in [p for folder in (opts.genomes, opts.scratch) if folder
@@ -3074,11 +3104,6 @@ def _main(argv, held):
             sys.exit(f"{tool}: not found (bioconda's miniprot and hmmer)")
     if not opts.no_rescue and not shutil.which("esl-translate"):
         say("WARNING: no esl-translate (hmmer's easel tools): no rescue pass of the BUSCOs miniprot missed")
-    # the tools' and Python's temporary files in --local_tmp too (the workers inherit it); the package stage's as
-    # well (since 2026-11-10: the process stage's alone, a run of the package stage by itself wrote them to /tmp)
-    if opts.scratch:
-        os.makedirs(opts.scratch, exist_ok=True)
-        os.environ["TMPDIR"] = tempfile.tempdir = os.path.abspath(opts.scratch)
     if "process" in opts.stages:
         # the marker set built of the inputs the fetch stage fetched, before the genomes it is called in (since
         # 2026-11-11: the fetch stage built it, on the download node); one process run at a time, the others wait
@@ -3289,10 +3314,10 @@ def _main(argv, held):
         def rrna_step():
             # EUKARYOME's taxonomy (since 2026-11-14): the chimera screens' clades, every species', record's and
             # organelle gene's lineage in it; this step alone uses it until package.write
-            tree = eukaryome_mod.load(sources.ready(src_dir, "EUKARYOME"), sources.SOURCES["EUKARYOME"]["version"],
-                                      log=say)
             tables = []
             try:
+                tree = eukaryome_mod.load(sources.ready(src_dir, "EUKARYOME"),
+                                          sources.SOURCES["EUKARYOME"]["version"], log=say)
                 with timed(stages, "rRNA records' audit", opts):
                     # KSGP 4.1-4.5's checks of the published 18S (since 2026-11-14, format 7: eukore/audit.py,
                     # chimeras.py): their ends and flanks (audited by the published batches, across the array's

@@ -265,7 +265,7 @@ class SearchesTest(unittest.TestCase):
             def fake(cmd, **kw):
                 calls.append(cmd[0])
                 if cmd[0] == "squeue":
-                    return subprocess.CompletedProcess(cmd, 0, state["squeue"], "")
+                    return subprocess.CompletedProcess(cmd, state.get("code", 0), state["squeue"], "")
                 if cmd[0] == "scancel":
                     return subprocess.CompletedProcess(cmd, 0, "", "")
                 return real_run(cmd, **kw)
@@ -277,6 +277,10 @@ class SearchesTest(unittest.TestCase):
                 self.assertIn("the helpers of job 4712 take them", said[-1])
                 first(), second()  # a search's end leaves the array to the next
                 self.assertNotIn("scancel", calls)
+                state.update(code=1, squeue="")  # squeue fails, the controller busy: no second array (2026-12-23)
+                eukore_build.qc_searches(opts, "organelle")["helpers"](2)
+                self.assertEqual(calls[-1], "squeue")
+                state["code"] = 0
                 state["squeue"] = ""  # its helpers idle too long: gone, submitted again for the next search
                 eukore_build.qc_searches(opts, "organelle")["helpers"](2)
                 self.assertEqual(calls[-2:], ["squeue", "echo"])

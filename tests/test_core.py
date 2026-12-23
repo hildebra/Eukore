@@ -7,6 +7,7 @@ rRNA's).
 """
 
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -447,6 +448,21 @@ class OneRunTest(unittest.TestCase):
                     self.assertEqual(fh.read(), "another run's")
             with open(dest) as fh:
                 self.assertEqual(fh.read(), "http://x/a.fna")
+            # a file that is not what was asked for (another MD5, a host's page in its place) never takes the place of
+            # the one there (since 2026-12-23: checked after it had)
+            from eukore import sources  # noqa: PLC0415
+            with mock.patch.object(util, "RETRY_WAIT", 0):
+                self.assertRaisesRegex(OSError, "MD5 .* expected", sources.download, "http://x/new", dest, "0" * 32)
+                with mock.patch.object(util, "curl_get", lambda _u, path: shutil.copyfile(page, path)):
+                    page = os.path.join(tmp, "page")
+                    with open(page, "w") as fh:
+                        fh.write("\n<!DOCTYPE html><html>maintenance</html>")
+                    self.assertRaisesRegex(OSError, "an HTML page", sources.download, "http://x/table.txt", dest)
+                    with open(dest) as fh:
+                        self.assertEqual(fh.read(), "http://x/a.fna")
+                    sources.download("http://x/folder/", os.path.join(out, "listing"))  # a page asked for
+                    self.assertTrue(sources.is_page(os.path.join(out, "listing")))
+                    os.remove(os.path.join(out, "listing"))
             # with a scratch folder: its own name there too, and beside the file for the copy
             del written[:]
             self.assertEqual(util.fetch_file("http://x/b.fna", os.path.join(out, "b.fna"), scratch=scratch), "")

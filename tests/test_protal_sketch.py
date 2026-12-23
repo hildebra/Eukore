@@ -250,24 +250,34 @@ class ProtalSketchTest(unittest.TestCase):
                 fh.write(">g\nACGT\n")
             _p, about = w.build(kmers=500)
             self.assertEqual((len(w.ran()), about["genomes"]), (5, 5))
-            # pruned since (genomes of its table gone): kept though stale, and said why; protal not run
+            # a further assembly of its table gone, every species' representative there (since 2026-12-23): made again
+            # (until then the old sketch was kept, without the species and flagged contigs that are new)
             os.remove(w.path(OTHER))
+            _p, about = w.build(kmers=500)
+            self.assertEqual((len(w.ran()), about["state"], about["genomes"]), (6, "made", 4))
+            # its species' genomes pruned since: kept though stale, and said why; protal not run
             os.remove(w.path(YEAST))
             w.said.clear()
             path, about = w.build(kmers=500)
             self.assertEqual((path, len(w.ran()), about["state"], about["genomes"], about["kmers"]),
-                             (os.path.join(w.sketch_folder(), ps.SKETCH), 5, "stale", 5, 500))
-            self.assertEqual(about["stale"], "another genome table, other gene positions; 2 genomes of its table gone")
+                             (os.path.join(w.sketch_folder(), ps.SKETCH), 6, "stale", 4, 500))
+            held = about["species"]
+            self.assertEqual(about["stale"], "another genome table, other gene positions; the genomes of 1 of its "
+                                             f"{held} species gone")
             self.assertTrue(any(s.startswith("WARNING: protal sketch: ") and "kept though stale" in s
                                 for s in w.said), w.said)
             with open(os.path.join(w.sketch_folder(), ps.TABLE)) as fh:  # the kept sketch's table, as it was
-                self.assertEqual(len(fh.readlines()), 5)
+                self.assertEqual(len(fh.readlines()), 4)
+            # a share of its species' genomes gone that is small (a download that failed): made again without them
+            with mock.patch.object(ps, "LOST_SHARE", 0.5):
+                _p, about = w.build(kmers=500)
+            self.assertEqual((len(w.ran()), about["state"], about["species"]), (7, "made", held - 1))
             # no sketch kept: made of the genomes there, the species without one said
             for name in (ps.SKETCH, ps.KEY):
                 os.remove(w.sketch_folder(name))
             w.said.clear()
             _p, about = w.build(kmers=500)
-            self.assertEqual((len(w.ran()), about["state"], about["species"], about["genomes"]), (6, "made", 1, 1))
+            self.assertEqual((len(w.ran()), about["state"], about["species"], about["genomes"]), (8, "made", 1, 1))
             self.assertIn(f"2 species of the package without their genome file (pruned?), not in it (e.g. "
                           f"['{PRUNED}', '{YEAST}'])", "\n".join(w.said))
 
@@ -472,7 +482,15 @@ class ProtalSketchTest(unittest.TestCase):
                 inputs = eukore_build.sketch_inputs(opts, w.protal, GENOMES, [POOR], None)
                 job = eukore_build.SketchJob.start(opts, inputs)
                 self.assertEqual((job.job, calls), ("4720", ["submit"]))
-                self.assertEqual(eukore_build.sketch_stage(opts), 0)  # the job
+                # a cancelled job's lock, another node's, not dead yet: waited for (since 2026-12-23: the job ended at
+                # once, its work left to the final job)
+                lock = eukore_build.util.run_lock(w.work, "sketch")
+                with open(lock, "w") as fh:
+                    fh.write("elsewhere\t7\n")
+                with mock.patch.object(eukore_build.time, "sleep", side_effect=lambda _s: os.path.exists(lock)
+                                       and os.remove(lock)):
+                    self.assertEqual(eukore_build.sketch_stage(opts), 0)  # the job
+                self.assertIn("held by process 7 on elsewhere", out.getvalue())
                 self.assertEqual(len(w.ran()), 1)
                 _writer, about, contig_rows = eukore_build.protal_step(opts, collected, [], None, job)
                 self.assertEqual((about["state"], len(w.ran()), contig_rows, calls), ("reused", 1, None, ["submit"]))
@@ -500,6 +518,14 @@ class ProtalSketchTest(unittest.TestCase):
                 _writer, about, _rows = eukore_build.protal_step(opts, collected, [], None, job)
                 self.assertEqual((about["state"], about["kmers"], len(w.ran())), ("made", 9, 3))
                 self.assertIn("WARNING: protal sketch: job 4720 ended without its end", out.getvalue())
+                # a worker of the contigs' screen killed (memory): the sketch made without it (since 2026-12-23: the
+                # final job ended there)
+                with mock.patch.object(eukore_build.prokaryote_screen, "screen_all_contigs",
+                                       side_effect=util.WorkerDied("a worker process died")):
+                    path, about, screened = eukore_build.sketch_made(opts, dict(inputs, screen=True, markers=False), [])
+                self.assertEqual((path, about["kmers"], screened),
+                                 (os.path.join(w.sketch_folder(), ps.SKETCH), 7, None))
+                self.assertIn("WARNING: prokaryote contig screen failed (WorkerDied", out.getvalue())
                 # a command that gives no job's id: none, made in the final job
                 opts.protal_job = "true"
                 self.assertIsNone(eukore_build.SketchJob.start(opts, inputs))

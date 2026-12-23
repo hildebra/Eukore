@@ -32,8 +32,9 @@ changes no entry, so the key leaves it out.
 Its rerun cache (build), WORK/protal_sketch/: genomes.tsv and gene_positions.tsv (protal's --genomes and
 --gene_positions), key.json (KEY: the binary's real path, size and mtime, the entries' options, the two files' MD5s;
 and what made the sketch), sketch.log (protal's output) and protal_sketch.bin. A rerun with the same key reuses the
-sketch; with another it is made again, unless genomes of the kept sketch's table are gone since (a prune): it cannot be
-made again from them, and the kept one serves, said stale and why.
+sketch; with another it is made again, unless more than LOST_SHARE of the kept sketch's species are the package's still
+and without a genome file since (a prune): it cannot be made again from them, and the kept one serves, said stale and
+why.
 """
 
 import collections
@@ -54,6 +55,7 @@ IN_PACKAGE = "metadata/protal_sketch.bin"
 TABLE, POSITIONS, KEY, LOG = "genomes.tsv", "gene_positions.tsv", "key.json", "sketch.log"
 NEXT = ".next"                     # a table being written, before the key says whether it is taken
 PARTIAL = ".partial"               # the sketch being written by protal
+LOST_SHARE = 0.01                  # of a kept sketch's species, their genomes gone since: above it, it is kept (build)
 # Entries per species grow with its representative genome's size (since 2026-11-19; protal counts the bases as it
 # reads the genome): KMERS x (its size / MB Mb)^EXPONENT, at least KMERS, with no upper bound (entries(); since
 # 2026-11-20, protal 2.3.10's --kmers_exponent; KMERS at 500 Mb in proportion, KMERS / 5 to 20 x KMERS, before): a
@@ -233,13 +235,13 @@ def differences(old, new):
     return ", ".join(out) or "its key"
 
 
-def table_paths(path):
-    """The genome files a table names."""
+def table_keys(path):
+    """The species keys (their representatives' accessions) a table names."""
     try:
         with open(path) as fh:
-            return [line.rstrip("\n").split("\t")[1] for line in fh if "\t" in line]
+            return {line.split("\t")[0] for line in fh if "\t" in line}
     except OSError:
-        return []
+        return set()
 
 
 def summary_of(log_path):
@@ -319,14 +321,20 @@ def build(binary, genomes, genome_file, work, kmers=KMERS, mb=MB, threads=1, lef
             log(f"protal sketch: {sketch} kept (its protal, entries, genomes and gene positions the same; made "
                 f"{kept['about'].get('made')})")
             return sketch, about_of(kept, "reused")
-        gone = [p for p in table_paths(os.path.join(folder, TABLE)) if not os.path.isfile(p)]
-        if gone:  # its genomes pruned since: it cannot be made again from them
+        # its species' genomes pruned since: one made now would lack them (since 2026-12-23 told by the species the new
+        # sketch would lose, LOST_SHARE of the kept one's: until then by any file of its old table gone, so that one
+        # superseded assembly, or one failed download, shipped the last package's sketch)
+        held = table_keys(os.path.join(folder, TABLE))
+        lost = [a for a in missing if a in held]
+        if len(lost) > LOST_SHARE * len(held):
             why = differences(kept["key"], key)
             for path in nxt.values():
                 os.remove(path)
-            log(f"WARNING: protal sketch: {sketch} kept though stale ({why}): {len(gone):,} genomes of its table are "
-                f"gone since it was made ({kept['about'].get('made')}; e.g. {gone[:2]}), so it cannot be made again")
-            return sketch, about_of(kept, "stale", f"{why}; {len(gone):,} genomes of its table gone")
+            log(f"WARNING: protal sketch: {sketch} kept though stale ({why}): the genomes of {len(lost):,} of its "
+                f"{len(held):,} species are gone since it was made ({kept['about'].get('made')}; e.g. {lost[:2]}), so "
+                "it cannot be made again")
+            return sketch, about_of(kept, "stale", f"{why}; the genomes of {len(lost):,} of its {len(held):,} species "
+                                                   "gone")
     for path in (sketch, partial, os.path.join(folder, KEY)):  # made anew: the kept one is not this key's
         if os.path.lexists(path):
             os.remove(path)

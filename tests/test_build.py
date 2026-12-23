@@ -9,6 +9,7 @@ build's resume (a cut cache line, a killed run's old package) and a genome's une
 
 import os
 import random
+import shutil
 import sys
 import tempfile
 import unittest
@@ -229,6 +230,14 @@ class ResumeTest(unittest.TestCase):
                                                                           "1|0|1800||")})
             self.assertFalse(eukore_build.util.ends_in_newline(cache))
             self.assertEqual(eukore_build.read_digest("ACGT"), "f1f8f4bf413b")
+            # a read changed under its name: its own line is taken, whichever file is read last (since 2026-12-23:
+            # the last file's line hid it, and the read went into the package without its regions)
+            stem = eukore_build.PUBLISHED_REGIONS[:-len(".tsv")]
+            for name, digest in ((".a.tsv", "f1f8f4bf413b"), (".b.tsv", "0" * 12)):
+                with open(os.path.join(tmp, stem + name), "w", newline="\n") as fh:
+                    fh.write(f"EUK_5\t18S:0-4\tt\t+\t{digest}\n")
+            self.assertEqual(eukore_build.published_known(tmp, [("EUK_5", "ACGT", 1), ("EUK_6", "AC", 1)]),
+                             {"EUK_5": ("18S:0-4", "t", "+", "f1f8f4bf413b", None)})
 
     def test_no_genome_deleted_without_keep_gb(self):
         # since 2026-11-08 deleting genome files is asked for (--keep_gb): a superseded assembly's kept without it
@@ -510,6 +519,13 @@ class ResumeTest(unittest.TestCase):
                 self.assertIn("nothing left to run", said)
                 ran, _said = task(["--no_tsa"])  # another option: runs
                 self.assertTrue(ran)
+                self.assertFalse(task(["--no_tsa"])[0])
+                table = os.path.join(tmp, "data")  # the code's own tables (data/) changed: runs (since 2026-12-23)
+                shutil.copytree(eukore_build.sources.DATA, table)
+                with open(os.path.join(table, "model_species.tsv"), "a") as fh:
+                    fh.write("#\n")
+                with mock.patch.object(eukore_build.sources, "DATA", table):
+                    self.assertTrue(task(["--no_tsa"])[0])
                 with open(os.path.join(src, "taxdump.tar.gz"), "w") as fh:  # a fetch since
                     fh.write("newer")
                 ran, _said = task()
@@ -532,8 +548,16 @@ class ResumeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             work, local = os.path.join(tmp, "work"), os.path.join(tmp, "local")
             with mock.patch.object(eukore_build, "fetch_sources", side_effect=RuntimeError("fetched")), \
-                    contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(RuntimeError):
-                eukore_build.main(["--work", work, "--out", os.path.join(tmp, "out"), "--scratch", local])
+                    mock.patch.dict(os.environ), mock.patch.object(tempfile, "tempdir", None), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertRaises(RuntimeError, eukore_build.main,
+                                  ["--work", work, "--out", os.path.join(tmp, "out"), "--scratch", local])
+                # the tools' temporary files there in every stage (since 2026-12-23: not the sketch job's, in /tmp)
+                del os.environ["TMPDIR"]
+                with mock.patch.object(eukore_build, "sketch_stage", return_value=0):
+                    self.assertEqual(eukore_build.main(["--work", work, "--out", os.path.join(tmp, "out"),
+                                                        "--stage", "sketch", "--scratch", local]), 0)
+                self.assertEqual((os.environ["TMPDIR"], tempfile.gettempdir()), (local, local))
             self.assertIn(f"build_dir {work}\n", said.getvalue())
             self.assertIn(f"local_tmp {local}\n", said.getvalue())
             self.assertTrue(os.path.isdir(os.path.join(work)))
