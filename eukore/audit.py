@@ -49,7 +49,7 @@ import tempfile
 
 import numpy as np
 
-from . import primers as primers_mod, rrna, util, versions
+from . import primers as primers_mod, rrna, versions
 
 K = 25              # a vector's match: this many bases or more (NCBI's VecScreen: a terminal match of 24-25 bases)
 LOW_SHARE = 0.6     # a K-mer of low complexity: this share of it one base

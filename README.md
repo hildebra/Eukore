@@ -36,7 +36,7 @@ Eukore is two things:
 
 It is made for tools that detect and profile eukaryotes in metagenomes (protal reads it as its only source of
 eukaryote marker genes, rRNA and names), and for anyone needing clean eukaryote marker genes: phylogenetics, primer
-design, barcoding, contamination screens. Eukore's version is 0.2.11 (package format 10); it was named EUKDB until
+design, barcoding, contamination screens. Eukore's version is 0.2.12 (package format 10); it was named EUKDB until
 2026-11-06.
 
 <p align="center">
@@ -482,6 +482,25 @@ package's typical use; `--read_low` keeps them), so its next numbers will differ
   genes of bacterial origin match GTDB's markers too but scatter over many orders. The first build's search is
   ~5,600-11,100 core-hours (each genome's hits kept, a rebuild searching only new genomes); `--no_marker_screen`
   skips it. DIAMOND joins the build's environment.
+- **0.2.12** (2026-12-23, package format 10 unchanged, not run on a full build yet): the fixes of an audit of the
+  whole code. What a user of the package sees:
+  - genomes: `fetched`, its source and URL are those of the file the calls were made from (a genome called from
+    GenBank's file was given as RefSeq's once a RefSeq copy was listed); isoforms annotated under one gene are no
+    longer joined into one model; a gap under 10 bases in an annotated coding sequence is a `frameshift`, no intron.
+  - rRNA: an operon whose 28S region begins with its ITS2 says so (`its2_in_28s`); a chimeric read's kept part ends
+    where another group's genomes fit better, whatever the identity.
+  - organelles: genes of untitled contigs carry `candidate_contig` and are `medium` (some were `high`), and stay once
+    the genome is pruned; molecules titled "mitochondrial DNA" are taken; the reference screen reads both strands.
+  - prokaryotes: a plant's or an alga's plastid no longer makes contigs of its nucleus a bacterium's, and a contig a
+    GTDB isolate holds is flagged though a copy on it is in two pieces (the marker rule's version 2).
+  - protal's sketch is made again once all but 1% of its representatives are there; it was kept from the release
+    before where one genome was gone. `amend` takes packages of format 7 alone.
+  - benchmarks: genomes the package leaves out are no longer counted as missing every gene, nor reads labelled above
+    a species as one; the comparison with other databases and the figures corrected; the manifest names the tools
+    used, and the run report every input that was missing.
+
+  The build itself: a worker killed, a file unreadable for a moment, a refused download or a dead job's lock no longer
+  ends a long job or loses a genome unsaid.
 - **Changes by format**: [docs/FORMAT.md](docs/FORMAT.md#changes). Format 6 (2026-11-09) brought the four confidence
   tiers, checked coding sequences, a Duplicated locus' copy chosen by lineage, the owner of a shared sequence, the
   18S checked to be a nucleus'.

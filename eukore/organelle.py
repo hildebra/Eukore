@@ -1367,9 +1367,6 @@ def collect(ncbi, job_map, species_set, chosen, work_folder):
     return out
 
 
-PUBLISHED_ORGANELLES = ("mitochondrion", "plastid", "nucleomorph")
-
-
 def published_record(r, taxid, species_taxid, how, label, ncbi, via="-", gene="SSU", cds=None):
     """A published organelle record (r: name, sequence, kind (its organelle), source, id; since 2026-11-14:
     EUKARYOME's organelle SSU, eukore_build.organelle_published; MIDORI2's genes, midori2_records) -> (name, sequence,

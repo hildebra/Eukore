@@ -105,11 +105,9 @@ RESCUE_MAX_BASES = 1_000_000_000  # a genome over this is not rescued (its six-f
 # cutoff. Blastocystis hominis' 2011 annotation is weaker: miniprot's model outscores it by 5% or more in 23 of 94.
 ANNOTATION_SHARE = 0.95
 ANNOTATION_LONGER = 1.5  # an annotated model's protein over this times miniprot's and the profile's: a fusion, not taken
-STATUS = ("Single", "Duplicated", "Fragmented", "Missing")
 # The coding sequence checked (since 2026-11-09; module docstring)
 CDS_AGREE = 0.9          # of a copy's translated 5-mers, this share in the protein its HMM confirmed: not a mismatch
 CDS_KMER = 5
-CDS_STATES = ("clean", "recovered", "stops", "mismatch")
 RECOVER_FLANK = 2_000    # an unclean copy's bases each side aligned again
 RECOVER_RUNS = ((), ("-J", "15"), tuple(RESCUE_OPTIONS))  # miniprot's: as it is, a cheaper intron, sensitive seeding
 ALTERNATES = 3           # a Duplicated locus' other complete copies kept whole, the best HMM scores first

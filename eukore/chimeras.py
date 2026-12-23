@@ -43,8 +43,6 @@ import subprocess
 import tempfile
 import threading
 
-from . import util
-
 WINDOW, STEP, VERIFY_STEP = 300, 150, 50
 TRIGGER, IDENTITY, COVER, MARGIN = 0.95, 0.97, 0.75, 0.02
 STRONG_RUN, STRONG_IDENTITY, LABEL_WINDOWS = 2, 0.99, 2

@@ -1265,8 +1265,11 @@ them). `genomes.tsv`'s
   pansy *Renilla reniformis*' (GCA_900177555.1) Mycoplasmatales symbiont, its marker genes 40-78% identical to GTDB's
   nearest genus, kept in the sketch by the k-mer rule, and its simulations of the host alone gave false bacterial
   lines (near:Bacteria 0.52, Bacilli 0.19).
-  Since 2026-12-23, still format 10 (no package was built with it before): the manifest's `inputs.tools` and
-  `inputs.keep_poor_genomes`; `taxonomy/` holds `rrna/prokaryote_ssu.tsv`'s taxa too; `benchmarks/`'s ITS and 28S D1-D2
+  Since 2026-12-23 (Eukore 0.2.12), still format 10 (no package was built with it before): `genomes.tsv`'s `fetched`
+  by the called file's own sequence names; `busco/features.tsv`'s `frameshift` for a gap under 10 bases in an annotated
+  model; `organelle/genes.tsv`'s flag `candidate_contig` (medium), documented since 2026-11-15 but never written; the
+  marker screen's rule version 2 (`metadata/prokaryote_screened.tsv`'s `marker_screen`); the manifest's `inputs.tools`
+  and `inputs.keep_poor_genomes`; `taxonomy/` holds `rrna/prokaryote_ssu.tsv`'s taxa too; `benchmarks/`'s ITS and 28S D1-D2
   resolution without the records labelled above species, its `orthodb.tsv`, `markers.tsv` and `annotation.tsv`
   without the genomes of a dropped tier; `rrna/records.tsv`'s flag `its2_in_28s`, which lowers no tier (the ITS2 in
   the 28S region; such a record has no 28S D1-D2 in the resolution); a chimera cut without its foreign part's variable
