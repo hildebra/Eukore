@@ -503,16 +503,18 @@ class TestContigs(unittest.TestCase):
 # genus chosen (MYCO, not MYCO_TWIN of its genus, nor NOT_REP, which is no representative and has no proteins)
 MYCO, MYCO_TWIN, NOT_REP = "RS_GCF_000000010.1", "RS_GCF_000000020.1", "GB_GCA_000000005.1"
 RHIZO, ENTERO, BACI, ARCH = "RS_GCF_000000030.1", "RS_GCF_000000040.1", "RS_GCF_000000050.1", "GB_GCA_000000060.1"
+CYANO = "RS_GCF_000000080.1"
 LINEAGES = {MYCO: "d__Bacteria;p__Bacillota;c__Bacilli;o__Mycoplasmatales;f__Mycoplasmataceae;g__Spiroplasma;s__S a",
             MYCO_TWIN: "d__Bacteria;p__Bacillota;c__Bacilli;o__Mycoplasmatales;f__Mycoplasmataceae;g__Spiroplasma;s__S b",
             NOT_REP: "d__Bacteria;p__Bacillota;c__Bacilli;o__Mycoplasmatales;f__Mycoplasmataceae;g__Spiroplasma;s__S c",
             RHIZO: TAXONOMY + "s__Brucella melitensis",
             ENTERO: "d__Bacteria;p__Pseudomonadota;c__Gammaproteobacteria;o__Enterobacterales;f__E;g__Escherichia;s__E",
             BACI: "d__Bacteria;p__Bacillota;c__Bacilli;o__Bacillales;f__Bacillaceae;g__Bacillus;s__Bacillus x",
+            CYANO: "d__Bacteria;p__Cyanobacteriota;c__Cyanobacteriia;o__Cyanobacteriales;f__N;g__Nostoc;s__Nostoc x",
             ARCH: "d__Archaea;p__Methanobacteriota;c__Methanobacteria;o__Methanobacteriales;f__M;g__Methanobrevibacter;"
                   "s__M x"}
 MARKERS = {"bac120": ["TIGR00001", "TIGR00002", "PF00003.1", "PF00004.2"], "ar53": ["PF00005.3"]}
-REPS = {"bac120": [MYCO, MYCO_TWIN, RHIZO, ENTERO, BACI], "ar53": [ARCH]}
+REPS = {"bac120": [MYCO, MYCO_TWIN, RHIZO, ENTERO, BACI, CYANO], "ar53": [ARCH]}
 
 
 def marker_protein(acc, marker):
@@ -597,7 +599,8 @@ class TestMarkers(unittest.TestCase):
         said = []
         state = pm.reference(self.src, self.diamond, 1, said.append)
         # one representative a genus: the Spiroplasma's first representative, not its twin nor the genome that is none
-        self.assertEqual((state["genomes"], state["orders"], state["proteins"], state["release"]), (5, 5, 17, "232.0"))
+        self.assertEqual((state["genomes"], state["orders"], state["proteins"], state["release"]), (6, 6, 21, "232.0"))
+        self.assertEqual(state["plastid_orders"], ["o__Cyanobacteriales"])
         with open(os.path.join(ps.folder_of(self.src), pm.REFERENCE)) as fh:  # the stand-in's database: its FASTA
             text = fh.read()
         self.assertIn(f">o__Mycoplasmatales|{MYCO}|TIGR00001\n{marker_protein(MYCO, 'TIGR00001')}\n", text)
@@ -608,12 +611,17 @@ class TestMarkers(unittest.TestCase):
         # kept: made once for its files
         self.assertEqual(pm.reference(self.src, self.diamond, 1, said.append), state)
         self.assertEqual(self.calls()["makedb"], 1)
+        # one without its plastids' orders (made before 2026-12-23): made again, its key (the kept hits') the same
+        with open(os.path.join(ps.folder_of(self.src), pm.REFERENCE_STATE), "w") as fh:
+            json.dump({k: v for k, v in state.items() if k != "plastid_orders"}, fh)
+        self.assertEqual(pm.reference(self.src, self.diamond, 1, said.append), state)
+        self.assertEqual(self.calls()["makedb"], 2)
         # another release's metadata (another size): made again
         meta = os.path.join(ps.folder_of(self.src), pm.RELEASE.metadata[1])
         with gzip.open(meta, "at") as fh:
             fh.write(f"GB_GCA_000000070.1\tf\t{LINEAGES[ARCH]}\tnone\n")
-        self.assertEqual(pm.reference(self.src, self.diamond, 1, said.append)["genomes"], 5)
-        self.assertEqual(self.calls()["makedb"], 2)
+        self.assertEqual(pm.reference(self.src, self.diamond, 1, said.append)["genomes"], 6)
+        self.assertEqual(self.calls()["makedb"], 3)
         # a marker file missing: no reference, no screen (said why)
         os.remove(os.path.join(ps.folder_of(self.src), pm.source_files()[1][0]))
         self.assertIsNone(pm.reference(self.src, self.diamond, 1, said.append))
@@ -632,11 +640,16 @@ class TestMarkers(unittest.TestCase):
                  + hits("f", 5_000, "o__X") + hits("f", 5_000, "o__Y", "o__Y", aligned=60)  # whole under half
                  + hits("g", 5_000, "o__X") + hits("g", 5_000, "o__X", "o__X", aligned=59)  # under 60 aa not counted
                  + hits("h", 5_000, "o__Y", "o__Y", "o__Y")      # pass 1 (X found on a and c: resident; Y on h alone)
-                 + hits("i", 5_000, "o__Y", aligned=95))          # no whole hit: none
-        self.assertEqual(pm.rule(found), {"a": ("o__X", 2, 2, 1), "b": ("o__X", 2, 2, 2), "c": ("o__X", 4, 2, 1),
-                                          "e": ("o__X", 2, 1, 2), "g": ("o__X", 1, 1, 2), "h": ("o__Y", 3, 3, 1)})
+                 + hits("i", 5_000, "o__Y", aligned=95)           # no whole hit: none
+                 + hits("j", 5_000, "o__Y", "o__Y")               # pass 1: Y resident too
+                 + hits("k", 500_000, "o__X", "o__X", "o__Y"))    # whole hits of two resident orders: not pass 2's
+        by_1 = {"a": ("o__X", 2, 2, 1), "c": ("o__X", 4, 2, 1), "h": ("o__Y", 3, 3, 1), "j": ("o__Y", 2, 2, 1)}
+        self.assertEqual(pm.rule(found), dict(by_1, b=("o__X", 2, 2, 2), e=("o__X", 2, 1, 2), g=("o__X", 1, 1, 2)))
         # an organelle the organelle pass found: its hits counted nowhere (X then on a alone: b, e and g not resident)
-        self.assertEqual(pm.rule(found, exempt={"c"}), {"a": ("o__X", 2, 2, 1), "h": ("o__Y", 3, 3, 1)})
+        self.assertEqual(pm.rule(found, exempt={"c"}), {k: v for k, v in by_1.items() if k != "c"})
+        # the eukaryote's own (a copy with introns on it) and the plastids' orders open no pass 2
+        self.assertEqual(pm.rule(found, own={"c"}), by_1)
+        self.assertEqual(pm.rule(found, plastid_orders=["o__X"]), by_1)
 
     def test_screen_all(self):
         said = []
@@ -668,34 +681,47 @@ class TestMarkers(unittest.TestCase):
         self.assertTrue(all(list(r) == list(pm.TABLE_COLUMNS) for r in rows))
         self.assertEqual({(r["hashes"], r["share"], r["gtdb_accession"]) for r in rows}, {("-", "-", "-")})
         self.assertEqual(flagged(pm.merge(None, found))["cand1"][0], "o__Enterobacterales")  # not exempt: taken
+        # a plastid in two contigs the organelle pass does not know: taken, the host's gene of plastid origin not
+        plastid = [(c, 9000, 120, 120, "o__Cyanobacteriales", m, 80.0)
+                   for c, m in (("pt1", "a"), ("pt1", "b"), ("pt2", "c"), ("pt2", "d"), ("chr1", "e"))]
+        self.assertEqual(sorted(flagged(pm.merge(None, {"GP": (plastid, 3, 27_000)}, state=state))), ["pt1", "pt2"])
         # joined with the k-mer rule's rows: a contig both flag, one the k-mer rule lists unflagged, one a copy with
-        # introns keeps (the marker rule's columns said, not flagged)
+        # introns keeps (the marker rule's columns said, not flagged; sym1 alone opens no pass 2 for sym3)
         kmer = [dict(dict.fromkeys(ps.CONTIG_COLUMNS, "-"), accession="GX", contig=c, length=n, hashes=40,
                      prokaryote_hashes=p, top_hashes=p, share=p / 40, flagged=f, spliced="f")
                 for c, n, p, f in (("sym1", 9000, 30, "t"), ("host1", 21000, 1, "f"))]
         rows = pm.merge(kmer, found, spliced_of=lambda _a: {"sym2"}, genomes=["GX", "GY"])
         self.assertEqual(flagged(rows), {"sym1": ("o__Mycoplasmatales", "3", "3", "1", "gtdb_kmers,markers"),
-                                         "sym3": ("o__Mycoplasmatales", "2", "1", "2", "markers"),
                                          "cand1": ("o__Enterobacterales", "3", "3", "1", "markers")})
         by = {r["contig"]: r for r in rows}
         self.assertEqual((by["sym2"]["flagged"], by["sym2"]["spliced"], by["sym2"]["marker_pass"], by["sym2"]["rule"]),
                          ("f", "t", "1", "-"))
-        self.assertEqual((by["host1"]["rule"], by["host1"]["marker_order"], by["sym3"]["hashes"], by["sym3"]["share"]),
+        self.assertEqual((by["host1"]["rule"], by["host1"]["marker_order"], by["cand1"]["hashes"], by["cand1"]["share"]),
                          ("-", "-", "-", "0.0"))
-        self.assertEqual([r["contig"] for r in rows], ["sym1", "host1", "cand1", "sym2", "sym3"])  # k-mer rows first
+        self.assertEqual([r["contig"] for r in rows], ["sym1", "host1", "cand1", "sym2"])  # k-mer rows first
         summary = ps.contig_summary(rows)
         self.assertEqual((summary["contigs"], summary["contigs_with_hits"], summary["by_rule"], summary["spliced_kept"]),
-                         (3, 2, {"gtdb_kmers,markers": 1, "markers": 2}, 0))
+                         (2, 2, {"gtdb_kmers,markers": 1, "markers": 1}, 0))
         marker = pm.summary(rows, found, state)
         self.assertEqual((marker["contigs"], marker["also_kmers"], marker["by_pass"], marker["spliced_kept"],
                           marker["genomes_searched"], marker["rules"]["version"]),
-                         (3, 1, {"1": 2, "2": 1}, 1, 1, pm.RULE_VERSION))
+                         (2, 1, {"1": 2}, 1, 1, pm.RULE_VERSION))
         self.assertEqual(pm.screened(["GX", "GY"], True, found, state, rows),
                          [dict(accession="GX", kmer_screen="t", marker_screen=str(pm.RULE_VERSION),
                                marker_release="232.0", contigs_searched="6", bases_searched=str(bases),
-                               flagged_kmers="1", flagged_markers="3"),
+                               flagged_kmers="1", flagged_markers="2"),
                           dict(accession="GY", kmer_screen="t", marker_screen="-", marker_release="-",
                                contigs_searched="-", bases_searched="-", flagged_kmers="0", flagged_markers="-")])
+        # copies with introns on contigs a GTDB genome holds: an isolate's is a prokaryote's all the same (as the copy
+        # screen's kind_of has it), by both rules and for pass 2 (sym3), a MAG's the eukaryote's own
+        kmer = [dict(kmer[0], contig=c, flagged="f", spliced="t", gtdb_category=of)
+                for c, of in (("sym2", "isolate"), ("host1", "derived from metagenome"))]
+        rows = pm.merge(kmer, found, spliced_of=lambda _a: {"sym2", "host1"}, genomes=["GX"])
+        self.assertEqual({c: r[-1] for c, r in flagged(rows).items()},
+                         {"sym1": "markers", "sym2": "gtdb_kmers,markers", "sym3": "markers", "cand1": "markers"})
+        self.assertEqual([r["spliced"] for r in rows if r["contig"] == "sym2"], ["t"])
+        self.assertEqual((ps.contig_summary(rows)["spliced_kept"], pm.summary(rows, found, state)["spliced_kept"]),
+                         (1, 0))
         # kept: neither the reference made nor the genome searched again
         said.clear()
         self.assertEqual(pm.screen_all(self.work, [("GX", self.path)], self.src, 1, said.append,

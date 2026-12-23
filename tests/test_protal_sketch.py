@@ -526,6 +526,12 @@ class ProtalSketchTest(unittest.TestCase):
                 self.assertEqual((path, about["kmers"], screened),
                                  (os.path.join(w.sketch_folder(), ps.SKETCH), 7, None))
                 self.assertIn("WARNING: prokaryote contig screen failed (WorkerDied", out.getvalue())
+                # the marker rule given its reference's state: the plastids' orders (since 2026-12-23)
+                known = dict(plastid_orders=["o__Cyanobacteriales"])
+                with mock.patch.object(prokaryote_markers, "screen_all", return_value=({}, known)), \
+                        mock.patch.object(prokaryote_markers, "merge", return_value=[]) as merge:
+                    eukore_build.sketch_made(opts, dict(inputs, markers=True), [])
+                self.assertEqual(merge.call_args.kwargs["state"], known)
                 # a command that gives no job's id: none, made in the final job
                 opts.protal_job = "true"
                 self.assertIsNone(eukore_build.SketchJob.start(opts, inputs))

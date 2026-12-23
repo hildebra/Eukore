@@ -659,7 +659,8 @@ def sketch_made(opts, inputs, stages, share=None, marker_share=None):
     if contig_rows is not None or found is not None:
         merged = prokaryote_markers.merge(
             contig_rows, found, spliced_of=lambda a: prokaryote_screen.spliced_contigs(opts.work, a),
-            exempt_of=lambda a: prokaryote_markers.organelle_contigs(opts.work, a), genomes=accessions)
+            exempt_of=lambda a: prokaryote_markers.organelle_contigs(opts.work, a), genomes=accessions,
+            state=marker_state)
         screened = ContigScreen(merged, prokaryote_markers.screened(accessions, contig_rows is not None, found,
                                                                     marker_state, merged),
                                 prokaryote_markers.summary(merged, found, marker_state) if found is not None else None)

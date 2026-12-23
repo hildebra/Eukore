@@ -1130,7 +1130,8 @@ and its further assemblies on disk) are hashed as a window is and judged by the 
 (`prokaryote_screen.screen_all_contigs`): a contig one GTDB genome holds 10% or more of (2 hashes at least), or half of
 4 or fewer, is that genome's DNA (93% ANI or more over the whole contig) and left out of the sketch whole, as a
 `prokaryote_contig` span of its `gene_positions.tsv`. A contig holding a copy with introns is the eukaryote's own and
-never flagged: a GTDB MAG holding it was binned with the eukaryote. The contigs are not taken out of the package: a
+not flagged: a GTDB MAG holding it was binned with the eukaryote. One an isolate's genome holds is flagged (since
+2026-12-23), as its copies are. The contigs are not taken out of the package: a
 copy on one is judged by its window, flagged where its window is a GTDB genome's. Each genome's screen is kept in
 `WORK/prokaryote_contigs/` under the index's key, the genome file's size, its spliced contigs and the screen's MAJOR
 (`versions.py`'s `prokaryote_contigs`), so a rebuild screens again only what changed. A contig is read in pieces of
@@ -1169,12 +1170,12 @@ reads and indexes its whole reference each run, so genomes of ~2 Gb of contigs g
 **The rule**, each genome on its own: only hits of 60 amino acids or more count; a hit is whole where it covers 80% or
 more of its protein (a prokaryote's genes have no introns to split them). Pass 1: a contig is a prokaryote's where one
 order holds 2 or more of its whole hits, at least half of them, and 1 or more a 100 kb of contig. Pass 2: also a contig
-whose whole hits all fall in an order pass 1 found on 2 or more contigs, where its whole hits are at least half of its
+whose whole hits all fall in one order that pass 1 found on 2 or more contigs, where its whole hits are at least half of its
 hits: a symbiont's short contigs, a marker or two each. Identity does not decide: the host's genes of bacterial or
 archaeal origin (Hsp70, EF-Tu, ribosomal proteins) match GTDB's markers at 60-85%, often whole, but scatter over many
 orders (in the calibration's animals and plants 100-160 orders at 0.25 whole hits a Mb or fewer; in the small protist
 genomes below up to 12 a Mb, over 46-109 orders), while a symbiont's genes cluster in one order. A contig holding a BUSCO or marker copy with introns is the eukaryote's own and
-never flagged, as with the k-mer rule; nor is a contig the organelle pass found an organelle's genes on (its
+not flagged, as with the k-mer rule (nor counted for pass 2, since 2026-12-23), unless a GTDB isolate holds it; nor is a contig the organelle pass found an organelle's genes on (its
 `WORK/organelle/assembly/<accession>.tsv`): a plastid genome encodes ribosomal proteins of a cyanobacterial order.
 
 **Calibration** (protal, 2026-12-20, ribotal's reference of r226's genera): 21 of the sea pansy's 28 Mycoplasmatales
@@ -1218,7 +1219,7 @@ fragmented assemblies (Euplotes' 18,952 contigs, Ectocarpus' 20,035, Plasmodium 
 of these species (Linnemannia NVP64's Mycoavidus, Rhizopus microsporus' Mycetohabitans, Paramecium's and Euplotes'
 bacteria) are not in these assemblies, submitted apart or screened out by NCBI, so none was there to find; and an
 untitled plastid contig the organelle pass did not find (in a species whose organelles RefSeq holds, which the pass
-does not search) could be taken for a cyanobacterium's: none was among these genomes.
+does not search) could be taken for a cyanobacterium's: none was among these genomes. Since 2026-12-23 it takes no nuclear contig with it: no order of Cyanobacteriia opens pass 2 (Arabidopsis with its plastid as two untitled contigs: 4 to 15 nuclear contigs flagged before, by contig size, none since).
 
 **The build's own module on real files** (2026-12-20, `prokaryote_markers.reference` and `screen_all` with DIAMOND
 2.2.8; r226's marker files, the one release here, in place of r232's): the reference of GTDB r226's 143,614

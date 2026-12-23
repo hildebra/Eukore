@@ -27,10 +27,15 @@ sensitivity); its block size by the memory there (block_size).
 The rule (rule(), each genome on its own): only hits of LENGTH amino acids or more count; a hit is whole where it
 covers WHOLE of its protein (a prokaryote's genes have no introns). Pass 1: a contig is a prokaryote's where one order
 holds LEAST or more of its whole hits, at least half of them, and DENSITY or more a PER bases of contig. Pass 2: also a
-contig whose whole hits all fall in an order pass 1 found on RESIDENT contigs or more, where its whole hits are at
+contig whose whole hits all fall in one order that pass 1 found on RESIDENT contigs or more, where its whole hits are at
 least half of its hits (a symbiont's short contigs, one or two markers each). A contig holding a BUSCO or marker copy
-with introns is the eukaryote's own, never flagged (as the k-mer rule's spliced); nor is an organelle the organelle
-pass found among the contigs (organelle_contigs: candidate contigs whose genes it found).
+with introns is the eukaryote's own, not flagged (as the k-mer rule's spliced), nor does it count for pass 2; one of
+which a GTDB isolate holds the k-mers is a prokaryote's all the same (prokaryote_screen.isolate_held; version 2). An
+organelle the organelle pass found among the contigs (organelle_contigs: candidate contigs whose genes it found) is not
+flagged either, and no order of the plastids' class opens pass 2 (PLASTID_CLASS; version 2): a plastid in pieces that
+pass does not know would make its order resident, and the host's own genes of plastid origin, a whole hit on a contig,
+would be taken with it (Arabidopsis, its plastid as two untitled contigs: 4 to 15 nuclear contigs). Pass 1 still takes
+a cyanobacterium's contigs.
 Why not identity: the host's genes of bacterial or archaeal origin (Hsp70, EF-Tu, ribosomal proteins) match 60-85%,
 often whole, but scatter over 100-160 orders at 0.25 hits a Mb or fewer; a symbiont's genes cluster in one order.
 Calibrated on six genomes (protal, 2026-12-20): 21 of the sea pansy's 28 Mycoplasmatales contigs (0.33 Mb), nothing in
@@ -69,6 +74,7 @@ WHOLE = 0.8              # a whole hit: this share of its protein aligned or mor
 LEAST = 2                # pass 1: an order's whole hits on the contig, at least
 DENSITY, PER = 1, 100_000  # pass 1: whole hits of the order, at least DENSITY a PER bases of contig
 RESIDENT = 2             # pass 2: an order pass 1 found on this many contigs or more
+PLASTID_CLASS = "c__Cyanobacteriia"  # pass 2: never an order of this class (the plastids' and the host's genes of them)
 BATCH_BASES = 2_000_000_000  # query bases of the genomes one DIAMOND run searches (a larger genome alone)
 GZ_RATIO = 3.4           # a gzipped FASTA's bases a byte (a batch's size before its genomes are read)
 WORK_FOLDER = "prokaryote_markers"          # in WORK: each genome's hits, kept (<accession>.tsv)
@@ -83,8 +89,10 @@ TABLE_COLUMNS = prokaryote_screen.CONTIG_COLUMNS + COLUMNS
 RULE_KMERS, RULE_MARKERS = "gtdb_kmers", "markers"
 # The rule's version (its constants above, the search's settings, what it exempts): metadata/prokaryote_screened.tsv's
 # marker_screen of a genome it screened, by which protal skips its own screen of that genome (its scripts/
-# prokaryote_screen.py VERSION 1 is this rule). Raised with any change to what the rule flags.
-RULE_VERSION = 1
+# prokaryote_screen.py VERSION 1 is this rule's version 1). Raised with any change to what the rule flags.
+# 1 (2026-12-20): new. 2 (2026-12-23): pass 2 of one order alone, not opened by a plastid's order nor by contigs with a
+# copy with introns; such a contig flagged where a GTDB isolate holds it.
+RULE_VERSION = 2
 SCREENED_TABLE = "metadata/prokaryote_screened.tsv"  # in the package: each sketch genome screened, a row each
 SCREENED_COLUMNS = ("accession", "kmer_screen", "marker_screen", "marker_release", "contigs_searched", "bases_searched",
                     "flagged_kmers", "flagged_markers")
@@ -184,7 +192,9 @@ def file_stamps(folder, names):
 def reference(src_dir, diamond, threads=1, log=print):
     """The DIAMOND database of the marker proteins (module docstring) in SOURCES/prokaryote_screen/, made where there
     is none of these files, RANK and REFERENCE_VERSION -> its state (markers.json: the files, the genomes and proteins,
-    its key), or None where GTDB's files are not there (has_sources) or makedb failed (said)."""
+    its key, the orders of PLASTID_CLASS), or None where GTDB's files are not there (has_sources) or makedb failed
+    (said). One made before 2026-12-23 has no plastid_orders: made again (minutes), its key and so the kept hits the
+    same."""
     folder = prokaryote_screen.folder_of(src_dir)
     if not has_sources(src_dir):
         return None
@@ -194,7 +204,8 @@ def reference(src_dir, diamond, threads=1, log=print):
     try:
         with open(state_path) as fh:
             state = json.load(fh)
-        if {k: state.get(k) for k in want} == json.loads(json.dumps(want)) and os.path.isfile(path):
+        if {k: state.get(k) for k in want} == json.loads(json.dumps(want)) and "plastid_orders" in state \
+                and os.path.isfile(path):
             return state
     except (OSError, ValueError):
         pass
@@ -217,7 +228,8 @@ def reference(src_dir, diamond, threads=1, log=print):
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.remove(faa)
-    state = dict(want, genomes=len(keep), proteins=proteins, orders=len(set(keep.values())))
+    state = dict(want, genomes=len(keep), proteins=proteins, orders=len(set(keep.values())), plastid_orders=sorted(
+        {order for acc, order in keep.items() if PLASTID_CLASS in lineages[acc].split(";")}))
     state["key"] = hashlib.md5(json.dumps(want, sort_keys=True).encode()).hexdigest()
     with open(util.part_of(state_path), "w", newline="\n") as fh:
         json.dump(state, fh, indent=1)
@@ -345,10 +357,11 @@ def write_cache(path, key, got):
 
 # --- the rule -------------------------------------------------------------------------------------------------------
 
-def rule(hits, exempt=()):
+def rule(hits, exempt=(), own=(), plastid_orders=()):
     """A genome's hits [(contig, bases, aligned, protein length, order, ...)] -> {contig: (order, hits, whole hits of
     the order, pass)} of the contigs the rule takes (module docstring). exempt: contigs left out (organelles the
-    organelle pass found), their hits counted nowhere."""
+    organelle pass found), their hits counted nowhere; own: the eukaryote's own (a copy with introns on them), taken
+    as the others but opening no pass 2; plastid_orders: the reference's (its state), which open none either."""
     exempt = set(exempt)
     by_contig, bases = collections.defaultdict(list), {}
     for h in hits:
@@ -366,12 +379,12 @@ def rule(hits, exempt=()):
         n = whole[order]
         if n >= LEAST and 2 * n >= sum(whole.values()) and n * PER >= DENSITY * bases[contig]:
             out[contig] = (order, len(found), n, 1)
-            found_on[order] += 1
-    resident = {o for o, c in found_on.items() if c >= RESIDENT}
+            found_on[order] += contig not in own
+    resident = {o for o, c in found_on.items() if c >= RESIDENT and o not in plastid_orders}
     for contig, found in sorted(by_contig.items()):
         whole = [o for w, o in found if w]
-        if contig not in out and whole and set(whole) <= resident and 2 * len(whole) >= len(found):
-            out[contig] = (max(sorted(set(whole)), key=whole.count), len(found), len(whole), 2)
+        if contig not in out and len(set(whole)) == 1 and whole[0] in resident and 2 * len(whole) >= len(found):
+            out[contig] = (whole[0], len(found), len(whole), 2)
     return out
 
 
@@ -530,25 +543,30 @@ def screen_all(work, genomes, src_dir, threads=1, log=print, diamond=None, share
 
 # --- the package's table --------------------------------------------------------------------------------------------
 
-def merge(contig_rows, found, spliced_of=lambda acc: (), exempt_of=lambda acc: (), genomes=()):
+def merge(contig_rows, found, spliced_of=lambda acc: (), exempt_of=lambda acc: (), genomes=(), state=None):
     """The k-mer rule's rows (prokaryote_screen.screen_all_contigs', or None where it did not run) and the marker
     screen's {accession: (hits, ...)} (screen_all's, or None) -> the package table's rows (TABLE_COLUMNS, as text), in
     the genomes' order (genomes: [accession], else the rows' and found's): each k-mer row with the marker rule's
     columns, and a row of each contig the marker rule takes that the k-mer rule lists not. A contig is flagged where
     either rule flags it, unless it holds a copy with introns (spliced_of(accession): its contigs, as the k-mer rule
-    keeps them); exempt_of(accession): the contigs the marker rule leaves out (organelle_contigs)."""
+    keeps them); since 2026-12-23 such a contig that a GTDB isolate holds (prokaryote_screen.isolate_held) is judged as
+    any other, as its copies are, whose windows the screen calls contaminants. exempt_of(accession): the contigs the
+    marker rule leaves out (organelle_contigs); state: the marker reference's (screen_all's: its plastid_orders)."""
     by_genome = collections.defaultdict(list)
     for r in contig_rows or ():
         by_genome[r["accession"]].append(dict(r))
     order = list(dict.fromkeys([*genomes, *by_genome, *(found or {})]))
     out = []
+    plastid = (state or {}).get("plastid_orders", ())
     for acc in order:
         rows = by_genome.get(acc, [])
-        taken = rule(found[acc][0]) if found and acc in found else {}
-        if taken:  # the exempt read only then (a file a genome): leaving contigs out takes none the rule left
-            taken = rule(found[acc][0], exempt_of(acc))
+        isolates = {r["contig"] for r in rows if prokaryote_screen.isolate_held(r)}
+        taken = rule(found[acc][0], plastid_orders=plastid) if found and acc in found else {}
+        own = set()
+        if taken:  # the exempt and spliced read only then (a file a genome): neither adds to what the rule takes
+            own = set(spliced_of(acc)) - isolates
+            taken = rule(found[acc][0], exempt_of(acc), own, plastid)
         lengths = {h[0]: h[1] for h in found[acc][0]} if found and acc in found else {}
-        own = set(spliced_of(acc)) if taken else set()
         listed = {r["contig"] for r in rows}
         for contig in sorted(set(taken) - listed):  # a contig the k-mer rule lists not: none of its hashes in GTDB
             rows.append(dict(accession=acc, contig=contig, length=lengths[contig],
@@ -559,9 +577,9 @@ def merge(contig_rows, found, spliced_of=lambda acc: (), exempt_of=lambda acc: (
                              gtdb_taxonomy="-", gtdb_category="-", release="-", flagged="f",
                              spliced="t" if contig in own else "f"))
         for r in rows:
-            by = [RULE_KMERS] if r.get("flagged") == "t" else []
+            by = [RULE_KMERS] if r.get("flagged") == "t" or r["contig"] in isolates else []
             got = taken.get(r["contig"])
-            if got and r.get("spliced") != "t":
+            if got and (r.get("spliced") != "t" or r["contig"] in isolates):
                 by.append(RULE_MARKERS)
             r["flagged"] = "t" if by else "f"
             r["rule"] = ",".join(by) or "-"
@@ -595,7 +613,7 @@ def summary(rows, found, state):
     """The manifest's counts of the marker screen: genomes and bases searched, the contigs it flags (those the k-mer
     rule flags too), their bases and genomes, the orders most often taken, the contigs a copy with introns keeps."""
     marker = [r for r in rows if RULE_MARKERS in r["rule"].split(",")]
-    kept = [r for r in rows if r["marker_pass"] != "-" and r["spliced"] == "t"]
+    kept = [r for r in rows if r["marker_pass"] != "-" and r["flagged"] != "t"]
     return dict(reference=dict(release=state.get("release"), genomes=state.get("genomes"),
                                proteins=state.get("proteins"), orders=state.get("orders")),
                 genomes_searched=len(found), contigs_searched=sum(g[1] for g in found.values()),

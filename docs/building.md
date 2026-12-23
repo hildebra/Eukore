@@ -141,7 +141,7 @@ python3 eukore_build.py --build_dir WORK --out OUT --stage package --groups fung
 # only the release again (the website's data, the downloads) of a finished package
 python3 eukore_build.py --build_dir WORK --out OUT --stage release --version 2026.11 -t 64
 
-# a finished package (of format 7) given format 8's files in place: protal's genome sketch, the copies' prokaryote
+# a finished package of format 7 (no other: write a later one again) given format 8's files in place: protal's genome sketch, the copies' prokaryote
 # screen, the species pairs (since 2026-11-28; eukore/amend.py). First, on a node with internet, GTDB's sketches and
 # the package's genomes the prune deleted (the sketch reads them; ~5.5 TB for every eukaryote at --keep_gb 1000) ...
 python3 eukore_build.py --build_dir WORK --out OUT --stage amend --version 2026.11 --amend_fetch --downloads 12
@@ -571,7 +571,7 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
     package is written without it. Without `--protal` none is made (protal is not looked for on the PATH). The
     sketch reads only the genomes on disk: on a WORK whose last build pruned them, `tools/eukore.sh build` and
     `final` (since 2026-11-28) submit a download job before the final job when `FINAL_OPTS` give `--protal`, which
-    fetches the newest finished package's representatives the prune deleted (`--stage amend --amend_fetch` of that
+    fetches the newest finished package's representatives, panel and merged genomes the prune deleted (`--stage amend --amend_fetch` of that
     package; GTDB's sketches too), and the final job's prune cuts them back after. A rebuild into a new `OUT` names
     the last package with `SKETCH_FROM` in the settings (`none`: only the genomes on disk); where WORK holds done
     genomes and no package is found, `build` and `final` stop and say so rather than sketch a part.

@@ -47,8 +47,9 @@ The whole contigs of protal's sketch genomes (screen_contigs, since 2026-12-09):
 samples every window of each species' genome off its copies, so a bacterium's contig in a eukaryote's assembly that
 protal's own prokaryotes lack (one of r232's) reached protal under the eukaryote's name. Each contig is hashed and
 judged as a copy's window is (judge, low_complexity); a contig holding a copy with introns is the eukaryote's own,
-never flagged. The flagged contigs' whole spans are left out of the sketch (protal_sketch.positions); each genome's
-screen is kept in WORK/prokaryote_contigs/ under the index' key, the package lists them (CONTIG_TABLE).
+not flagged unless the GTDB genome is an isolate's (isolate_held). The flagged contigs' whole spans are left out of the
+sketch (protal_sketch.positions); each genome's screen is kept in WORK/prokaryote_contigs/ under the index' key, the
+package lists them (CONTIG_TABLE).
 """
 
 import collections
@@ -871,7 +872,7 @@ CONTIG_FOLDER = "prokaryote_contigs"   # in WORK: each genome's contig screen, k
 CONTIG_TABLE = "metadata/prokaryote_contigs.tsv"  # in the package: the sketch genomes' contigs a GTDB genome holds
 # its columns: the genome and contig, the contig's bases and hashes, those the index holds and the most one GTDB genome
 # holds (share, ani_estimate: a window's), that genome and its release, whether flagged; spliced: the contig holds a
-# copy with introns (the eukaryote's own, never flagged)
+# copy with introns (the eukaryote's own, not flagged here; prokaryote_markers.merge flags one an isolate holds)
 CONTIG_COLUMNS = ("accession", "contig", "length", "hashes", "prokaryote_hashes", "top_hashes", "share",
                   "ani_estimate", "gtdb_accession", "gtdb_taxonomy", "gtdb_category", "release", "flagged", "spliced")
 CONTIG_KEY = "#key"                    # a kept screen's first line: CONTIG_KEY, a tab, the key it was made under
@@ -1149,6 +1150,14 @@ def flagged_contigs(rows):
     return dict(out)
 
 
+def isolate_held(row):
+    """Whether a contig's row is of one kept for its copy with introns (spliced) that is a prokaryote's all the same:
+    judged one GTDB genome's DNA, and that genome of a category by which kind_of takes a copy with introns for a
+    contaminant (an isolate's: no eukaryote binned with it)."""
+    return row.get("spliced") == "t" and str(row["hashes"]).isdigit() and kind_of(
+        judge(int(row["hashes"]), int(row["top_hashes"])), "-", row["gtdb_category"], True) == CONTAMINANT
+
+
 def contig_summary(rows):
     """screen_all_contigs' rows (or the package table's, prokaryote_markers.merge's: since 2026-12-20 a contig the
     marker rule alone takes has `hashes` -) -> the manifest's counts: the contigs flagged, their bases and genomes, by
@@ -1162,6 +1171,6 @@ def contig_summary(rows):
                 bases=sum(int(r["length"]) for r in flagged), genomes=len({r["accession"] for r in flagged}),
                 by_release=dict(collections.Counter(r["release"] for r in kmers)),
                 by_rule=dict(collections.Counter(r.get("rule", "gtdb_kmers") for r in flagged)),
-                spliced_kept=sum(r["spliced"] == "t" and str(r["hashes"]).isdigit()
+                spliced_kept=sum(r["spliced"] == "t" and r["flagged"] != "t" and str(r["hashes"]).isdigit()
                                  and judge(int(r["hashes"]), int(r["top_hashes"])) for r in rows),
                 gtdb_genera=dict(genera.most_common(20)))

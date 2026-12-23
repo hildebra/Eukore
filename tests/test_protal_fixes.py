@@ -473,7 +473,7 @@ class TestAmend(unittest.TestCase):
             out = os.path.join(tmp, "o")
             os.makedirs(os.path.join(out, "Eukore_2026.11"))
             with open(os.path.join(out, "Eukore_2026.11", "manifest.json"), "w") as fh:
-                fh.write("{}")
+                json.dump(dict(format=7, version="2026.11"), fh, indent=1)
             conf = os.path.join(tmp, "eukore.conf")
             with open(conf, "w", newline="\n") as fh:
                 fh.write(f"PDIR=/p\nWORK={tmp}/w\nOUT={out}\nGEN=/g\nVERSION=2026.11\nLOGS={tmp}/runs\n"
@@ -499,6 +499,10 @@ class TestAmend(unittest.TestCase):
                 self.assertIn("--stage amend", call)
                 self.assertIn(said, call)
                 self.assertIn("--downloads 12" if step == "_amend_fetch" else "--protal /bin/protal", call)
+            with open(os.path.join(out, "Eukore_2026.11", "manifest.json"), "w") as fh:  # not amended: no job
+                json.dump(dict(format=10, version="2026.11"), fh, indent=1)
+            got = subprocess.run(["bash", script, "amend"], env=env, capture_output=True, text=True)
+            self.assertEqual((got.returncode, os.path.exists(log)), (1, False), got.stdout)
 
     def test_eukore_sh_sketch_genomes(self):
         """tools/eukore.sh build and final with FINAL_OPTS' --protal (since 2026-11-28): a download job fetching the
@@ -601,7 +605,8 @@ class TestAmend(unittest.TestCase):
 
     def test_fetch_missing(self):
         """--amend_fetch: the sketch's representatives not on disk fetched (a size unknown, `-`, too), not a poor
-        genome's (its copies left out), a transcriptome's, nor one on disk."""
+        genome's (its copies left out), a transcriptome's, nor one on disk; and their species' further assemblies of the
+        panel and merged ones, one's error its own failure, not the assemblies the package only lists."""
         from unittest import mock  # noqa: PLC0415
         from eukore import genomes as genomes_mod  # noqa: PLC0415
         with tempfile.TemporaryDirectory() as tmp:
@@ -610,11 +615,14 @@ class TestAmend(unittest.TestCase):
             os.makedirs(gen)
             rows = [("GCA_1.1", 1, "ncbi", "genome", "12000000"), ("GCA_2.1", 2, "ncbi", "draft", "-"),
                     ("GCA_3.1", 3, "ncbi", "poor", "5000000"), ("GAAA01000000", 4, "tsa", "transcriptome", "9"),
-                    ("GCA_5.1", 5, "ncbi", "genome", "7000000")]
+                    ("GCA_5.1", 5, "ncbi", "genome", "7000000"), ("GCA_6.1", 5, "intraspecific", "-", "7000000"),
+                    ("GCA_7.1", 1, "merged", "genome", "12000000"), ("GCA_8.1", 1, "assembly", "-", "12000000"),
+                    ("GCA_9.1", 3, "intraspecific", "-", "5000000")]
             package._tsv(os.path.join(pkg, "genomes.tsv"), ("accession", "fetched", "species_taxid", "representative",
                                                              "source", "tier", "genome_size", "ftp"),
-                         [dict(accession=a, fetched=a, species_taxid=t, representative="t", source=s, tier=tier,
-                               genome_size=size, ftp=f"https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/x/{a}_asm/")
+                         [dict(accession=a, fetched=a, species_taxid=t, source=s, tier=tier,
+                               representative="t" if s in ("ncbi", "tsa") else "f", genome_size=size,
+                               ftp=f"https://ftp.ncbi.nlm.nih.gov/genomes/all/GCA/x/{a}_asm/")
                           for a, t, s, tier, size in rows])
             package._tsv(os.path.join(pkg, "busco", "copies.tsv"), ("accession", "locus"),
                          [dict(accession=a, locus="1at2759") for a in ("GCA_1.1", "GCA_2.1", "GCA_5.1")])
@@ -624,13 +632,15 @@ class TestAmend(unittest.TestCase):
 
             def fake(job, path, **_how):
                 asked.append((job["accession"], job["url"]))
+                if job["accession"] == "GCA_6.1":
+                    raise OSError("disk full")
                 with open(path, "w") as fh:
                     fh.write(">c\nACGT\n")
                 return ""
             with mock.patch.object(genomes_mod, "fetch_genome", fake):
                 fetched, failed = amend.fetch_missing(pkg, gen, 2, log=lambda *_a: None)
-        self.assertEqual((fetched, failed), (2, []))
-        self.assertEqual(sorted(a for a, _u in asked), ["GCA_1.1", "GCA_2.1"])
+        self.assertEqual((fetched, failed), (3, [("GCA_6.1", "OSError: disk full")]))
+        self.assertEqual(sorted(a for a, _u in asked), ["GCA_1.1", "GCA_2.1", "GCA_6.1", "GCA_7.1"])
         self.assertTrue(all(u.endswith("_asm_genomic.fna.gz") for _a, u in asked))
 
     def test_urls(self):
@@ -646,7 +656,7 @@ class TestAmend(unittest.TestCase):
 
     def test_run(self):
         """A finished package of three genomes amended: a contaminant copy flagged (with sourmash), the pair table
-        from the kept checks, the manifest's files, inputs and format."""
+        from the kept checks, the manifest's files, inputs and format; amended no more once of format 8."""
         from eukore.genomes import done_dir  # noqa: PLC0415
         with tempfile.TemporaryDirectory() as tmp:
             work, src, pkg = (os.path.join(tmp, n) for n in ("work", "src", "Eukore_2026.11"))
@@ -692,6 +702,14 @@ class TestAmend(unittest.TestCase):
             pairs = package.read_table(pkg, sp.TABLE)
             copies = package.read_table(pkg, "busco/copies.tsv") if HAS_SOURMASH else []
             whole = package.check(pkg, deep=True)
+            with self.assertRaisesRegex(SystemExit, "is of format 8, only format 7 is amended: nothing changed"):
+                amend.run(pkg, work, src, ncbi, os.path.join(tmp, "genomes"), threads=1, log=lambda *_a: None)
+            self.assertEqual(package.read(pkg), manifest)
+            # a file made again of the size the manifest knows (a sketch of the same entries): hashed anew
+            with open(os.path.join(pkg, sp.TABLE), "r+b") as fh:
+                fh.write(b"X")
+            amend.update_manifest(pkg, {}, {}, dict(added=[sp.TABLE], changed=[]))
+            self.assertIsNone(package.check(pkg, deep=True))
         self.assertEqual(manifest["format"], 8)
         self.assertEqual(manifest["amended"][0]["format_before"], 7)
         self.assertEqual([(r["taxid_a"], r["taxid_b"], r["reason"], r["same_species"]) for r in pairs],

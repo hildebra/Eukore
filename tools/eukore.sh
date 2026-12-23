@@ -391,14 +391,17 @@ amend)  # a finished package given format 8's files in place (since 2026-11-28; 
     # sketch (AMEND_OPTS' --protal, default FINAL_OPTS'), the copies' prokaryote screen, the species pairs. Two jobs:
     # amend_fetch on a node with internet (GTDB's sketches; the package's genomes the prune deleted, for the sketch),
     # then amend on a compute node after it, however it ended (a genome not fetched is left out of the sketch)
-    if [[ -z ${AFTER:-} && ! -f $PACKAGE/manifest.json ]]; then
-        echo "no finished package at $PACKAGE: the build first (or AFTER=<its final job> bash $SELF amend)" >&2
+    if [[ ! -f $PACKAGE/manifest.json ]]; then
+        echo "no finished package at $PACKAGE: nothing to amend" >&2
+        exit 1
+    fi
+    # before the fetch of its genomes (TB), not after it (since 2026-12-23)
+    if ! grep -qE '^ "format": 7,?$' "$PACKAGE/manifest.json"; then
+        echo "$PACKAGE is not of format 7, the only one amended: bash $SELF final writes it again from $WORK" >&2
         exit 1
     fi
     [[ -z $LOGS ]] || mkdir -p "$LOGS"
-    after=${AFTER:+afterok:$AFTER}
-    fetch=$(submit Eukore-amend_fetch ${SBATCH_FETCH[@]+"${SBATCH_FETCH[@]}"} \
-        ${after:+--dependency=$after --kill-on-invalid-dep=yes} -- _amend_fetch)
+    fetch=$(submit Eukore-amend_fetch ${SBATCH_FETCH[@]+"${SBATCH_FETCH[@]}"} -- _amend_fetch)
     if ! jid=$(submit Eukore-amend ${SBATCH_FINAL[@]+"${SBATCH_FINAL[@]}"} --dependency="afterany:$fetch" \
         --kill-on-invalid-dep=yes -- _amend); then
         scancel "$fetch"

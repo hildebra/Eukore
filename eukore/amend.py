@@ -1,14 +1,16 @@
 """A finished package amended (since 2026-11-28; eukore_build.py --stage amend): what a package made before these
 steps lacks, added to it in place, with no rebuild:
 - protal's genome sketch (with --protal: metadata/protal_sketch.bin, protal_sketch.py), of the genomes still or again
-  on disk (--amend_fetch, on a node with internet, fetches the package's representatives the prune deleted, alone);
+  on disk (--amend_fetch, on a node with internet, fetches those the prune deleted, alone: fetch_missing);
 - the copies' prokaryote screen (prokaryote_screen.py): prokaryote_screen.tsv, busco/ and markers/copies.tsv's
   `prokaryote` column, a flagged copy's confidence `low` and its flag `prokaryote`;
 - the species pairs (species_pairs.py: metadata/species_pairs.tsv), from the copies' checks kept in WORK/qc/busco/
   (the package stage's last searches; a package whose checks are gone gets none);
 then the manifest: the files' sizes and MD5s, `inputs.protal_sketch`, `inputs.prokaryote_screen`,
 `inputs.species_pairs`, the copies' confidence counts, `format` 8 (the package now holds format 8's files and columns)
-and `amended` (when, by which Eukore, what). A package of format 8 made by the package stage holds the same.
+and `amended` (when, by which Eukore, what). A package of format 8 made by the package stage holds the same. Only a
+package of format 7 is amended (since 2026-12-23, refuse): a later one's sketch leaves out the contigs screened as
+prokaryotes' and its pairs follow its species groups, which an amendment knows nothing of.
 
 What it reads: the package's genomes.tsv (each genome's species, representative, source, tier), species.tsv (the
 EUKARYOME lineages), busco/ and markers/copies.tsv, metadata/assembly.tsv.gz (each genome's download URL), and WORK:
@@ -24,7 +26,8 @@ import os
 from . import package, protal_sketch, prokaryote_screen, species_pairs, store, tiers, util
 from . import __version__
 
-AMENDED_FORMAT = 8
+AMENDS_FORMAT, AMENDED_FORMAT = 7, 8
+FETCHED_FURTHER = ("intraspecific", "merged")  # sources of the further assemblies fetch_missing fetches
 COPY_TABLES = ("busco/copies.tsv", "markers/copies.tsv")
 
 
@@ -101,24 +104,34 @@ def size_of(row):
 
 def fetch_missing(package_dir, genomes_folder, downloads=4, scratch=None, log=print):
     """The package's genomes protal's sketch takes that are not in genomes_folder, fetched (util.fetch_file through
-    genomes.fetch_genome, downloads at a time) -> (fetched, failed [(accession, why)])."""
+    genomes.fetch_genome, downloads at a time) -> (fetched, failed [(accession, why)]): the representatives and
+    (since 2026-12-23) their species' further assemblies of FETCHED_FURTHER, the panel's and the merged genomes. Not
+    those of source `assembly`: genomes.tsv lists every assembly of a species, fetched or not (the 2026-11-17
+    package's 40,161 hold 29 Tb), so it does not say which a sketch took."""
     from . import genomes as genomes_mod  # noqa: PLC0415
     rows = genome_rows(package_dir)
     held, _lineage = copy_keys(package_dir)
     wanted, missing = protal_sketch.table_rows(rows, lambda a: genomes_mod.genome_file(genomes_folder, a),
                                                left_out(rows, held))
+    there = {a for _rep, a, _p in wanted}
+    taken = {rows[a]["species_taxid"] for a in [*missing, *(rep for rep, _a, _p in wanted)]}
+    further = [a for a, g in sorted(rows.items()) if g.get("source") in FETCHED_FURTHER and a not in there
+               and g.get("representative") != "t" and g["species_taxid"] in taken]
     url_of = urls(package_dir, rows)
-    todo = [a for a in missing if url_of.get(a)]
-    log(f"amend: {len(wanted):,} genomes of the sketch on disk; {len(missing):,} representatives not, "
-        f"{len(todo):,} with a URL fetched now ({sum(size_of(rows[a]) for a in todo) / 1e9:,.1f} "
-        f"Gb), {downloads} at a time")
+    todo = [a for a in missing + further if url_of.get(a)]
+    log(f"amend: {len(wanted):,} genomes of the sketch on disk; {len(missing):,} representatives and {len(further):,} "
+        f"further assemblies not, {len(todo):,} with a URL fetched now "
+        f"({sum(size_of(rows[a]) for a in todo) / 1e9:,.1f} Gb), {downloads} at a time")
     if scratch:
         os.makedirs(scratch, exist_ok=True)
     progress = util.Progress("genomes fetched", [size_of(rows[a]) for a in todo], log, 600)
 
     def one(acc):
-        return acc, genomes_mod.fetch_genome(dict(accession=acc, url=url_of[acc]),
-                                             genomes_mod.genome_file(genomes_folder, acc), scratch=scratch)
+        try:
+            return acc, genomes_mod.fetch_genome(dict(accession=acc, url=url_of[acc]),
+                                                 genomes_mod.genome_file(genomes_folder, acc), scratch=scratch)
+        except OSError as e:  # this genome's failure, not the others'
+            return acc, f"{type(e).__name__}: {e}"
     failed, fetched = [], 0
     for acc, why in util.threaded(one, todo, max(1, downloads)):
         progress.step(size_of(rows[acc]), failed=bool(why))
@@ -246,19 +259,19 @@ def rewrite_copies(package_dir, flagged):
 
 
 def update_manifest(package_dir, inputs, counts, what):
-    """The manifest after the amendment: the files listed anew (sizes, MD5s), the inputs and counts added, format 8,
-    `amended`."""
+    """The manifest after the amendment: the files listed anew (sizes, MD5s: those what adds or changes hashed again,
+    the others of the same size as they were), the inputs and counts added, format 8, `amended`."""
     manifest = package.read(package_dir)
     manifest["inputs"].update(inputs)
     for key in ("protal_sketch", "prokaryote_screen", "species_pairs"):  # null where not made (as the package stage)
         manifest["inputs"].setdefault(key, None)
     manifest["counts"].update(counts)
     old_format = manifest.get("format")
-    manifest["format"] = max(int(old_format or 0), AMENDED_FORMAT)
+    manifest["format"] = AMENDED_FORMAT
     manifest.setdefault("amended", []).append(dict(
         when=datetime.datetime.now().isoformat(timespec="seconds"), eukore=__version__, format_before=old_format,
         what=what))
-    files = {}
+    files, made = {}, {*what["added"], *what["changed"]}
     for dirpath, _dirs, names in os.walk(package_dir):
         for name in sorted(names):
             path = os.path.join(dirpath, name)
@@ -267,8 +280,7 @@ def update_manifest(package_dir, inputs, counts, what):
                 continue
             old = manifest["files"].get(rel)
             size = os.path.getsize(path)
-            files[rel] = old if old and old[0] == size and rel not in what.get("changed", ()) \
-                else [size, util.md5(path)]
+            files[rel] = old if old and old[0] == size and rel not in made else [size, util.md5(path)]
     manifest["files"] = dict(sorted(files.items()))
     with open(os.path.join(package_dir, package.MANIFEST + ".part"), "w", newline="\n") as fh:
         json.dump(manifest, fh, indent=1)
@@ -287,12 +299,23 @@ def supergroup_of(ncbi):
     return of
 
 
+def refuse(package_dir):
+    """Ends the run (SystemExit) where the package is unfinished or not of format AMENDS_FORMAT, nothing written yet."""
+    manifest = package.read(package_dir)
+    if manifest is None:
+        raise SystemExit(f"--stage amend: {package_dir}: no finished package (no manifest)")
+    if manifest.get("format") != AMENDS_FORMAT:
+        raise SystemExit(
+            f"--stage amend: {package_dir} is of format {manifest.get('format')}, only format {AMENDS_FORMAT} is "
+            "amended: nothing changed. Write the package again from WORK instead (tools/eukore.sh final: the package "
+            "stage, with --protal for protal's sketch), which takes WORK's kept results")
+
+
 def run(package_dir, work, src_dir, ncbi, genomes_folder, protal=None, sketch_options=None, threads=1, ott=None,
         no_screen=False, no_pairs=False, log=print, memory=None):
     """The amendment (module docstring) -> the manifest written. memory: the bytes the run may use (protal's
     --memory_gb made of it: protal_sketch.build)."""
-    if package.read(package_dir) is None:
-        raise SystemExit(f"--stage amend: {package_dir}: no finished package (no manifest)")
+    refuse(package_dir)
     from . import genomes as genomes_mod  # noqa: PLC0415
     inputs, counts, what = {}, {}, dict(added=[], changed=[])
     group_of = supergroup_of(ncbi)
