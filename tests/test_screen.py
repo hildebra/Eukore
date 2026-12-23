@@ -260,6 +260,7 @@ class RrnaNamesTest(unittest.TestCase):
                      "CP000815.1 Paulinella chromatophora chromatophore, complete genome",
                      "U30821.1 Cyanophora paradoxa cyanelle, complete genome",
                      "AB000001.1 Oryza sativa mitochondrial DNA, complete genome",
+                     "AP025530.1 Galdieria partita NBRC 102759 mitochondrial DNA, isolate: haploid clone N1",
                      "LC000001.1 Mus musculus mitochondrial DNA", "Z1 Candida albicans mitochondrial genome",
                      "BK010421.1 Arabidopsis thaliana mitochondrion, complete genome",
                      "CP000881.1 Guillardia theta nucleomorph chromosome 1"]
@@ -273,9 +274,10 @@ class RrnaNamesTest(unittest.TestCase):
         self.assertEqual([t for t in nuclear if rrna.NOT_NUCLEAR.search(t)], [])
         # since 2026-11-10 one reading of the word (organelle_of, organelle.py's and metadata.py's): a kinetoplast a
         # mitochondrion, not (as a pattern widened before would have) a plastid; and ORGANELLE_TITLE widened by the
-        # other organelles' words: a maxicircle, a chromatophore are organelle molecules (until then nuclear ones)
+        # other organelles' words: a maxicircle, a chromatophore are organelle molecules (until then nuclear ones);
+        # since 2026-12-23 "mitochondrial DNA" too (until then neither the nucleus' nor an organelle's)
         self.assertEqual([rrna.organelle_of(t) for t in organelle + nuclear],
-                         ["mitochondrion"] * 3 + ["plastid"] * 2 + [None] * 3 + ["mitochondrion", None] + [None] * 6)
+                         ["mitochondrion"] * 3 + ["plastid"] * 2 + ["mitochondrion"] * 5 + [None] * 7)
         self.assertEqual(rrna.organelle_of("X Toxoplasma gondii apicoplast, complete genome"), "plastid")
         self.assertEqual(rrna.organelle_of("CM046929 Leishmania amazonensis strain PH8 kinetoplast maxicircle, "
                                            "complete sequence, whole genome shotgun sequence"), "mitochondrion")

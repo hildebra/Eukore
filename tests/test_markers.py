@@ -313,16 +313,17 @@ class RecheckTest(unittest.TestCase):
                 self.assertEqual((check(cds, rows), searches()), ({("G1", "TEF1")}, 4))  # a folder not to be written
 
 
-def eutils_of(replies, summaries=(("XP_1.1", "9606", 12), ("XP_2.1", "4932", 12))):
+def eutils_of(replies, summaries=(("XP_1.1", "9606", 12), ("XP_2.1", "4932", 12)), failed=()):
     """markers.eutils' stand-in: an esearch of these summaries [(accession, taxid, length)], and efetch's replies in
-    their order (the last one again where they run out) -> (the function, the list of efetch's calls' ids)."""
-    asked = []
+    their order (the last one again where they run out) -> (the function, the list of efetch's calls' ids). failed:
+    esummary's replies before its whole one."""
+    asked, failed = [], list(failed)
 
     def eutils(endpoint, **params):
         if endpoint == "esearch.fcgi":
             return f"<Count>{len(summaries)}</Count><WebEnv>E</WebEnv><QueryKey>1</QueryKey>"
         if endpoint == "esummary.fcgi":
-            return "<eSummaryResult>" + "".join(
+            return failed.pop(0) if failed else "<eSummaryResult>" + "".join(
                 f'<DocSum><Item Name="AccessionVersion">{a}</Item><Item Name="TaxId">{t}</Item>'
                 f'<Item Name="Length">{n}</Item></DocSum>' for a, t, n in summaries) + "</eSummaryResult>"
         asked.append(params["id"])
@@ -336,9 +337,9 @@ WHOLE = ">XP_1.1 5'->3' exoribonuclease 2 [Homo sapiens]\nMKVLAA\nGGSSTT\n>XP_2.
 class NcbiProteinsTest(unittest.TestCase):
     """markers.ncbi_proteins' cache (since 2026-11-10): written only of whole answers."""
 
-    def fetched(self, tmp, replies):
+    def fetched(self, tmp, replies, failed=()):
         from unittest import mock  # noqa: PLC0415
-        eutils, asked = eutils_of(replies)
+        eutils, asked = eutils_of(replies, failed=failed)
         with mock.patch.object(markers, "eutils", eutils):
             return markers.ncbi_proteins("a query", os.path.join(tmp, "q.faa.gz"), log=lambda *a: None), asked
 
@@ -360,6 +361,19 @@ class NcbiProteinsTest(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "answered in part 3 times"):
                     self.fetched(tmp, [reply])
                 self.assertEqual(os.listdir(tmp), [])  # no cache a later build would read as whole, no half file
+
+    def test_summaries_in_part_are_asked_for_again(self):
+        # since 2026-12-23: a reply of an ERROR alone was read as no records, and the cache without them kept for good
+        failed = ["<eSummaryResult><ERROR>Search Backend failed</ERROR></eSummaryResult>", "<eSummaryResult><DocSum>"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(OSError, "esummary answered in part 3 times"):
+                self.fetched(tmp, [WHOLE], failed[:1] * 3)
+            self.assertEqual(os.listdir(tmp), [])
+            self.assertEqual(len(self.fetched(tmp, [WHOLE], failed)[0]), 2)
+        one = '<DocSum><Item Name="AccessionVersion">XP_1.1</Item><Item Name="TaxId">9606</Item></DocSum>'
+        with tempfile.TemporaryDirectory() as tmp:  # a record NCBI has no summary of: answered, the others taken
+            got, asked = self.fetched(tmp, [WHOLE], [f"<eSummaryResult>{one}<ERROR>no summary</ERROR></eSummaryResult>"])
+            self.assertEqual((asked, [r["accession"] for r in got]), (["XP_1.1"], ["XP_1.1"]))
 
 
 BUILD_HMMSEARCH = RECHECK_HMMSEARCH.replace('"TEF1"', '"K1"').replace('"decoy-EFL"', '"K2"')
@@ -541,7 +555,7 @@ class BuildTest(unittest.TestCase):
             def proteins(term, path, log=print, scope=markers.NCBI_SCOPE):
                 queries.append((term, scope))
                 with gzip.open(path, "wt") as fh:
-                    fh.write(">XP_9.1 9606\nMSRQVAAAAA\n")
+                    fh.write(">XP_9.1 9606\nMAAAAAAAAA\n")
             with mock.patch.object(markers, "score", side_effect=AssertionError("scored")), \
                     mock.patch.object(markers, "ncbi_proteins", side_effect=proteins):
                 with self.assertRaisesRegex(OSError, r"2 of its inputs not fetched into .*--stage fetch"):
@@ -560,8 +574,13 @@ class BuildTest(unittest.TestCase):
                     mock.patch.object(markers.urllib.request, "urlretrieve", side_effect=AssertionError("fetched")):
                 self.assertEqual(self.build(src, table, binary, decoys), folder)
             self.assertEqual(self.ready(src, table, decoys), folder)
-            self.assertIn(markers.decoy_proteins({"decoy": "EFL", "ncbi": "efl[title]"}),
-                          json.loads(self.text(folder, "markers.json"))["inputs"])
+            theirs = markers.decoy_proteins({"decoy": "EFL", "ncbi": "efl[title]"})
+            self.assertIn(theirs, json.loads(self.text(folder, "markers.json"))["inputs"])
+            # the decoy's proteins fetched again, others than before: scored again (since 2026-12-23: the kept scores
+            # were found by the query alone, a KeyError at each build)
+            with gzip.open(os.path.join(folder, theirs), "wt") as fh:
+                fh.write(">XP_8.1 9606\nMAAAAAAAAA\n")
+            self.assertEqual(self.build(src, table, binary, decoys), folder)
 
     def test_one_run_builds_the_set_the_others_wait(self):
         # the process stage's (since 2026-11-11): a SLURM array's tasks start together, one builds, the others wait

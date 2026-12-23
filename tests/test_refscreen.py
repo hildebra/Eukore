@@ -9,6 +9,7 @@ MIDORI2's two header layouts; the lists and the screened FASTA.
 """
 
 import argparse
+import collections
 import gzip
 import io
 import os
@@ -21,7 +22,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from eukore import labels, ncbi as ncbi_mod, refscreen  # noqa: E402
+from eukore import labels, ncbi as ncbi_mod, refscreen, rrna  # noqa: E402
 from eukore.refscreen import Record, Verdict  # noqa: E402
 import fixtures as fx  # noqa: E402
 
@@ -45,7 +46,7 @@ NODES = [
 
 TOOL = '''#!/usr/bin/env python3
 """%s's stand-in: a query placed on a target along the diagonals their shared 12-mers name, without gaps; its
-identity is the share of equal bases over their overlap."""
+identity is the share of equal bases over their overlap; both strands of the query where asked (both)."""
 import sys
 args = sys.argv[1:]
 
@@ -61,13 +62,14 @@ def read(path):
     return seqs
 
 
-def place(q, t, index):
+def place(q, t, index, both=True):
     best = None
-    for d in {p - i for i in range(0, len(q) - 11, 4) for p in index.get(q[i:i + 12], ())}:
-        a, b = max(0, -d), min(len(q), len(t) - d)
-        same = sum(q[i] == t[i + d] for i in range(a, b))
-        if b > a and (best is None or same > best[0]):
-            best = (same, a, b, d)
+    for q in (q, q[::-1].translate(str.maketrans("ACGT", "TGCA")))[:1 + both]:
+        for d in {p - i for i in range(0, len(q) - 11, 4) for p in index.get(q[i:i + 12], ())}:
+            a, b = max(0, -d), min(len(q), len(t) - d)
+            same = sum(q[i] == t[i + d] for i in range(a, b))
+            if b > a and (best is None or same > best[0]):
+                best = (same, a, b, d)
     return best
 
 
@@ -101,7 +103,7 @@ ix = index_of(targets)
 with open(out, "w") as fh:
     for name, s in read(q).items():
         for tname, t in targets.items():
-            got = place(s, t, ix[tname])
+            got = place(s, t, ix[tname], args[args.index("--strand") + 1] == "both")
             if got and (got[2] - got[1]) / len(s) >= cover:
                 ident = 100.0 * got[0] / (got[2] - got[1])
                 if low <= ident <= high:
@@ -343,15 +345,18 @@ class ScreenTest(unittest.TestCase):
 
     def test_a_batch_of_copies_does_not_take_their_source(self):
         # two mite species whose only records are copies of a moth's gene (a batch of contaminated specimens): the
-        # moth's own record, nearer its relatives than any mite's, is not called another clade's
+        # moth's own record, nearer its relatives than any mite's, is not called another clade's; nor stored reversed
+        # (since 2026-12-23: its relatives were searched on the plus strand alone, its copies on both)
         rng = random.Random(3)
         seqs, records, trusted = world(rng)
         records = [r for r in records if r.taxid not in (302, 303)]
         records += [Record("batch1", 302, "COX1", mutate(seqs[102], 0.003, rng)),
                     Record("batch2", 303, "COX1", mutate(seqs[102], 0.003, rng))]
-        with tempfile.TemporaryDirectory() as tmp:
-            calls, _counts = self.run_screen(tmp, records, trusted)
-            self.assertEqual(calls[("COX1", "R102")]["call"], "cleared")
+        turned = [r._replace(sequence=rrna.revcomp(r.sequence)) if r.name == "R102" else r for r in records]
+        for each in (records, turned):
+            with tempfile.TemporaryDirectory() as tmp:
+                calls, _counts = self.run_screen(tmp, each, trusted)
+                self.assertEqual(calls[("COX1", "R102")]["call"], "cleared")
 
     def test_a_record_filed_under_two_genes(self):
         # MIDORI2 files one record under lrRNA and srRNA (GB273: 9,189 names): each file's copy is its own record;
@@ -428,6 +433,26 @@ class BuildTest(unittest.TestCase):
                 os.environ["PATH"], eukore_build.say = before, say
             self.assertEqual(refscreen.dropped(calls), {("SSU", "FISH.1.<1.>900")})
             self.assertEqual(refscreen.dropped(again), refscreen.dropped(calls))
+            # RefSeq's next release, its files of the same names, or another version of what reads them: screened again
+            # (since 2026-12-23: the release's list of names alone was in the key)
+            kept, organelle = os.path.join(work, "reference_screen"), eukore_build.organelle_mod
+            release = organelle.folder_of(src)
+            os.makedirs(release)
+            with open(os.path.join(release, "release.txt"), "w") as fh:
+                fh.write("mitochondrion.1.genomic.gbff.gz\n")
+            keys = {}
+            with mock.patch.object(eukore_build, "say", said.append), \
+                    mock.patch.object(eukore_build.shutil, "which", return_value="/bin/tool"), \
+                    mock.patch.object(organelle, "refseq_genes", return_value=[]), \
+                    mock.patch.object(eukore_build.refscreen, "screen",
+                                      return_value=(calls, collections.Counter(counts))):
+                for case, size, version in (("one", 1, "1"), ("the same", 1, "1"), ("next", 2, "1"), ("rules", 2, "2")):
+                    with open(os.path.join(release, "mitochondrion.1.genomic.gbff.gz"), "w") as fh:
+                        fh.write("x" * size)
+                    with mock.patch.object(organelle, "CACHE_VERSION", version):
+                        eukore_build.reference_screen(opts, src, ncbi)
+                    keys[case] = len(os.listdir(kept))
+            self.assertEqual(keys, {"one": 2, "the same": 2, "next": 3, "rules": 4})
             self.assertEqual(counts_again["action_drop"], counts["action_drop"])
             self.assertTrue(any("is there" in line for line in said), said)
             folder = os.path.join(work, "reference_screen", os.listdir(os.path.join(work, "reference_screen"))[0])

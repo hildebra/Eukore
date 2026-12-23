@@ -141,7 +141,9 @@ STEPS = {
     # The reference screen's kept result (WORK/reference_screen/<key>, eukore_build.reference_screen: the key with its
     # MAJOR; the package's manifest names it). MAJOR raised where the screen's rules change.
     # 1.0 (2026-11-19): versioned here (refscreen.VERSION).
-    "reference_screen": "1.0",
+    # 2.0 (2026-12-23): a window's relatives searched on both strands (refscreen.vsearch_hits), as its copies were: a
+    #   record stored reversed had none of its own clade's and was called misnamed, chimera or weak.
+    "reference_screen": "2.0",
     # The prokaryote screen's index of GTDB's sketches (prokaryote_screen.index: SOURCES/prokaryote_screen/state.json's
     # `version`, with the sketches' file). MAJOR raised where the index' layout or the hashes it drops change.
     # 1.0 (2026-11-28): new.

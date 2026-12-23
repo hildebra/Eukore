@@ -183,28 +183,30 @@ def barrnap_fasta(path, records):
 # ORGANELLE_WORDS (until then mitochondrion, chloroplast, plastid, apicoplast): a kinetoplastid's maxicircle and
 # Paulinella's chromatophore were searched as nuclear DNA, no organelle genes found on them. Of NCBI's eukaryote
 # records in an assembly titled by a word added (2026-11-10: 19 kinetoplast or maxicircle, 18-60 kb, Leishmania,
-# Trypanosoma, Crithidia; Paulinella micropora's chromatophore, 977 kb; no minicircle or cyanelle) none is nuclear
+# Trypanosoma, Crithidia; Paulinella micropora's chromatophore, 977 kb; no minicircle or cyanelle) none is nuclear.
+# Since 2026-12-23 also DDBJ's "mitochondrial DNA" (until then not the nucleus', by NOT_NUCLEAR, and no organelle's:
+# Galdieria partita's AP025530.1). "mitochondrial" alone is not taken: a title may name a nuclear gene's product by it
+# (a clone "... gene for mitochondrial ribosomal protein", "mitochondrial DNA polymerase gamma"), so only
+# "mitochondrial DNA" or "mitochondrial genome" where the title's part ends
 ORGANELLE_WORDS = {"mitochondrion": "mitochondrion", "kinetoplast": "mitochondrion", "maxicircle": "mitochondrion",
                    "minicircle": "mitochondrion", "chloroplast": "plastid", "plastid": "plastid",
                    "apicoplast": "plastid", "chromatophore": "plastid", "cyanelle": "plastid"}
-ORGANELLE_TITLE = re.compile(r"\b(" + "|".join(ORGANELLE_WORDS) + r")\b", re.IGNORECASE)
+ORGANELLE_TITLE = re.compile(r"\b(" + "|".join(ORGANELLE_WORDS)
+                             + r")\b|\bmitochondrial\s+(?:DNA|genome)\s*(?:[,;]|$)", re.IGNORECASE)
 
 
 def organelle_of(title, pattern=ORGANELLE_TITLE):
-    """The organelle a FASTA title names (the first word of pattern's in it: ORGANELLE_WORDS) -> mitochondrion,
-    plastid, or None (none named; a word of pattern's ORGANELLE_WORDS does not hold, a nucleomorph's)."""
+    """The organelle a FASTA title names (the first word of pattern's in it: ORGANELLE_WORDS; without one, its
+    "mitochondrial DNA") -> mitochondrion, plastid, or None (none named; a word of pattern's ORGANELLE_WORDS does not
+    hold, a nucleomorph's)."""
     m = pattern.search(title)
-    return ORGANELLE_WORDS.get(m.group(1).lower()) if m else None
+    return ORGANELLE_WORDS.get((m.group(1) or "mitochondrion").lower()) if m else None
 # not the nucleus either: a cryptophyte's or chlorarachniophyte's nucleomorph (Guillardia theta, Bigelowiella natans),
 # the endosymbiont's red or green algal nucleus with rDNA operons of its own (until 2026-11-06 labelled the host's);
 # since 2026-11-10 the organelles' other titles too (until then read as the nucleus', their SSU an 18S): a
 # kinetoplastid's mitochondrial DNA (kinetoplast, maxicircle, minicircle), Paulinella's chromatophore, a glaucophyte's
-# cyanelle, and DDBJ's "mitochondrial DNA, complete genome". "mitochondrial" alone is not taken: a title may name a
-# nuclear gene's product by it (a clone "... gene for mitochondrial ribosomal protein", "mitochondrial DNA polymerase
-# gamma"), so only "mitochondrial DNA" or "mitochondrial genome" where the title's part ends
-NOT_NUCLEAR = re.compile(r"\b(mitochondrion|chloroplast|plastid|apicoplast|nucleomorph|kinetoplast|maxicircle|"
-                         r"minicircle|chromatophore|cyanelle)\b|\bmitochondrial\s+(?:DNA|genome)\s*(?:[,;]|$)",
-                         re.IGNORECASE)
+# cyanelle, and DDBJ's "mitochondrial DNA, complete genome": every title of an organelle molecule (ORGANELLE_TITLE)
+NOT_NUCLEAR = re.compile(ORGANELLE_TITLE.pattern + r"|\bnucleomorph\b", re.IGNORECASE)
 
 
 _CODE = np.full(256, 4, dtype=np.uint8)  # a base's 2 bits (either case); 4: not ACGT, no seed across it

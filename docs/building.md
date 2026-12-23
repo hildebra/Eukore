@@ -100,7 +100,7 @@ python3 -m unittest discover -s tests -t tests      # ~80 tests with stand-in to
 | genomes, fungi and protozoa | 8,772 species, ~135 GB gzipped (445 Gb of sequence) |
 | genomes, all six groups | 29,114 species, ~6.5 TB gzipped (21.6 Tb); fetched and pruned as the build goes |
 | transcriptomes (since 0.2) | ~5,000 species without a genome, 341 Gb of transcripts (ENA's TSA sets, 2026-11); `--no_tsa` skips them |
-| the intraspecific panel (since 0.2) | up to 3 further assemblies of 40 species (2 of the vertebrates, rice and maize): ~110, deleted once run |
+| the intraspecific panel (since 0.2) | up to 3 further assemblies of 40 species (2 of the vertebrates, rice and maize): ~110, pruned with the other genomes (`--keep_gb`) |
 | protal's genome sketch (since 2026-11-19, `--protal`) | 5,000 entries for a genome of 4 Mb, growing with genome size to the power 0.25 (since 2026-11-20; 16,700 for 500 Mb, 26,200 for 3 Gb): for all eukaryotes (33,341 species) ~490 M entries, `metadata/protal_sketch.bin` ~5.9 GB (12 bytes an entry; a release download of its own); `protal sketch` reads every genome on disk at least twice, and again in each further round (since 2026-11-29, with protal 2.5.59 or later, `--memory_gb` sets each round's candidates by the memory the build leaves it: far fewer rounds; at 4 x a species' entries a round, the 2026-11-29 build's 27,749 genomes, 6.2 TB, took ~3 h a round and went past round 5) |
 | memory | the package stage: ~2 GB for a trial's; for all eukaryotes several GB more (the copies' rows, coding sequences, proteins and introns; since 2026-11-08 the copies whole and their features are read again from `WORK/done` as they are written, not held), measure on a first run; per genome job, miniprot's index on that genome (~7 bytes a base, in pieces of 4 Gb at most: a few GB, ~22 GB for a mammal's), the rest of the run holding only the copies' stretches (since 2026-11-08; until then a chromosome-level genome whole), ~3 GB besides; the process stage begins each genome where its estimate fits in `--memory_gb` (since 0.2.1), so that a node of 200 GB runs ~6 mammals at once, ~20 threads each, and dozens of fungi (simulated on the 29,114 species' genome sizes with 80 cores: 384–512 GB keeps the cores busy, 256 GB takes 8–18% longer, 200 GB 13–28%, 128 GB 25–57%: two thirds of the bases are in the 7,088 genomes over 1 Gb, whose memory then sets how many run); cmalign up to 2 GB per thread for the 18S regions; since 2026-11-19 `protal sketch` (`--protal`) ~37 GB for all eukaryotes (4 candidates of 19 bytes an entry, ~490 M entries since 2026-11-20; ~20 GB before; since 2026-11-29, with protal 2.5.59 or later, what the build's own process leaves of `--memory_gb`, as protal's `--memory_gb`) and about 1 byte a base of the contig each thread reads; the fetch stage ~2 GB (the taxonomy) plus, per download of a TOGA2 `.2bit` genome, its longest chromosome (~250 MB for a mammal's; until 2026-11-08 ~6 times that: 12 downloads at once killed a build on a 10 GB node) |
 | network | the fetch stage alone |
@@ -384,7 +384,7 @@ kept searches' hits, and the inputs of the searches the helpers take.
 **Few files on the WORK.** These steps add no file per item: a vsearch locus keeps one hits file
 (`WORK/qc/<kind>/<locus>.<digest>.hits.gz`; its input and claim files exist only while it is searched), and the
 published reads keep one regions file and one list of done batches per process that annotated
-(`WORK/published/regions.3.<host>-<pid>.tsv`, `done.<host>-<pid>.txt`; a batch's claim file exists only while it
+(`WORK/published/regions.4.<host>-<pid>.tsv`, `done.<host>-<pid>.txt`; a batch's claim file exists only while it
 is annotated).
 
 Each run opens with a banner on STDOUT (since 2026-11-08): Eukore's version, the date, host and Python, the command
@@ -475,7 +475,7 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
   2026-11-10 begun as the genomes' memory fits, as the genome runs are: a hold-out is a miniprot call), takes the
   organelle genes (`WORK/organelle`; from the organelle molecules the metadata scan kept, not the genome again), and runs the
   intraspecific panel's further assemblies (their BUSCOs, rRNA and organelle genes; since 0.2.1 run in the same pool
-  as the plan's genomes), deleting their genome files once done. Since 0.2.1 the genomes are begun as their memory fits
+  as the plan's genomes; their genome files pruned with the rest, `--keep_gb`). Since 0.2.1 the genomes are begun as their memory fits
   (`--memory_gb`; a genome taking a larger share of it than `-t / -j` threads of `-t` gets that share of the threads,
   up to 32), each genome's hmmsearch runs are split by model over its threads, the rescue's six-frame ORFs are made in
   as many pieces at once, and the organelle and metadata passes run a genome a core. Each of these passes reports on
@@ -564,8 +564,10 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
     or later; 5,000 at 500 Mb in proportion, 1,000 to 100,000, before): 6,600 for a yeast of 12 Mb, 16,700 for 500 Mb,
     26,200 for 3 Gb; protal's database build takes them all. It is kept in
     `WORK/protal_sketch/` with its genome table, gene positions, key and protal's output (`sketch.log`), and made
-    again only where protal, its entries' options, the genomes on disk or their copies changed; where genomes of
-    the kept sketch have been pruned since, the kept one serves, said stale and why. A failure is said, and the
+    again only where protal, its entries' options, the genomes on disk or their copies changed; where the genomes of
+    more than 1% of the kept sketch's species are gone since (pruned), the kept one serves, said stale and why (since
+    2026-12-23; until then any one genome gone, a further assembly's too, kept the old sketch, without the new species
+    and the newly flagged contigs). A failure is said, and the
     package is written without it. Without `--protal` none is made (protal is not looked for on the PATH). The
     sketch reads only the genomes on disk: on a WORK whose last build pruned them, `tools/eukore.sh build` and
     `final` (since 2026-11-28) submit a download job before the final job when `FINAL_OPTS` give `--protal`, which
@@ -619,7 +621,7 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
 | `-j`, `--jobs` | threads / 4 | genomes at a time at most, `-t / -j` threads each; fewer where `--memory_gb` holds fewer, each then with more threads (since 0.2.1) |
 | `--memory_gb` | SLURM's allocation, else the cgroup's limit, else the node's memory available; 85% of it | the process stage's memory: a genome is begun where its run's estimate (~7.5 bytes a base, of 4 Gb at most, and 3 GB) fits in what the running ones leave, the largest first, a smaller one in the room a larger one does not fit (since 0.2.1; until then `-j` at once whatever their sizes) |
 | `--downloads` | 8 | the fetch stage's genomes and annotations downloaded at a time, by `curl` where it is on the PATH (one NCBI connection: ~30–40 MB/s by curl, ~10 by Python's urllib); their gzip checks run in one process of their own, a second core, by ISA-L's `igzip` where it is on the PATH (conda-forge's `isa-l`; ~3.5x Python's), else `pigz`, else Python |
-| `--local_tmp DIR` | beside `OUT/genomes`; `TMPDIR` | a node's local disk (or a scratch file system without backups) for temporary files: the fetch stage's unfinished downloads (`.part` files) and their gzip checks, each file copied into `OUT/genomes` once whole; since 0.2.1 the process stage's too: each genome run's copy of its genome (read there by every step, not from `OUT` some six times), miniprot's pieces of a genome over 4 Gb, the rescue's ORFs, tiara's and vsearch's files, and `TMPDIR`'s (barrnap's, ITSx's); only the results are written to `WORK`; since 2026-11-10 `TMPDIR` for the package stage's tools as well. Room: up to ~3 times a genome's size per genome running (a few GB; ~10–20 GB for a mammal's, ~45 GB for a 30 Gb genome's pieces); `--scratch` before 2026-11-09, still taken |
+| `--local_tmp DIR` | beside `OUT/genomes`; `TMPDIR` | a node's local disk (or a scratch file system without backups) for temporary files: the fetch stage's unfinished downloads (`.part` files) and their gzip checks, each file copied into `OUT/genomes` once whole; since 0.2.1 the process stage's too: each genome run's copy of its genome (read there by every step, not from `OUT` some six times), miniprot's pieces of a genome over 4 Gb, the rescue's ORFs, tiara's and vsearch's files, and `TMPDIR`'s (barrnap's, ITSx's); only the results are written to `WORK`; since 2026-11-10 `TMPDIR` for the package stage's tools as well, since 2026-12-23 for every stage's (the sketch job's DIAMOND and sourmash wrote to `/tmp`). Room: up to ~3 times a genome's size per genome running (a few GB; ~10–20 GB for a mammal's, ~45 GB for a 30 Gb genome's pieces); `--scratch` before 2026-11-09, still taken |
 | `--report_minutes` | 10 | minutes between progress reports of the genomes' downloads and the process stage's passes, after a report every minute of each one's first 10 (items left, time left; in the process stage the cores, memory and disk used) |
 | `--tiara PATH`, `--no_tiara` | `tiara` on the PATH | tiara, which classifies the windows around the copies (`tools/eukore.sh` gives `--tiara` from the settings' `TIARA_ENV`, default `eukore-tiara`, or `TIARA`; since 2026-11-14) |
 | `--keep_poor_genomes` | left out | the copies of the genomes of tier poor, partial or contaminated kept, flagged `poor_genome` (since 2026-11-14; `eukore/tiers.py`) |
@@ -636,6 +638,8 @@ loci, the folders, the threads, the process stage's memory, the package stage's 
 | `--amend_fetch` | | with `--stage amend`: only GTDB's sketches and the package's genomes protal's sketch takes that are not in `--genomes` (the prune deleted them) fetched, `--downloads` at a time: a download node's job before `--stage amend` itself |
 | `--protal BIN` | none made | protal, which makes its genome sketch of the package's species before the prune (`metadata/protal_sketch.bin`, which protal's database builds merge into their own sketch; since 2026-11-19), in the release a download of its own (`Eukore_<version>_protal_sketch.bin`); not looked for on the PATH |
 | `--protal_sketch_kmers N` | 5000 | the protal sketch's entries for a species whose genome is `--protal_sketch_mb` Mb, growing with its genome's size to the power `--protal_sketch_exponent`, at least N, no upper bound (`protal sketch --kmers`, `--kmers_min`): by default 6,600 for a genome of 12 Mb, 16,700 for 500 Mb, 26,200 for 3 Gb; for all eukaryotes (33,341 species) ~490 M entries, ~5.9 GB, ~37 GB of memory while protal sketch runs. protal's database build takes them all |
+| `--qc_helpers CMD` | none: this node alone | the package stage's shared work (the searches of the copies' checks, the rRNA's, the organelle genes, the panel, the contig screens) taken by other nodes too: CMD starts them, its output's last line their SLURM job's id (`bash tools/eukore.sh qc`: an array of `QC_TASKS` helpers, each `python3 -m eukore.qc helper WORK/qc`); one array serves every step, cancelled at the stage's end (since 2026-11-11) |
+| `--qc_tasks N` | 8 with `--qc_helpers` | how many helpers CMD starts (`tools/eukore.sh`: `QC_TASKS`): the large rRNA searches are split into 3 parts for each node; another number searches them again (since 2026-11-13) |
 | `--protal_job CMD` | made in the package stage | with `--protal`: the sketch and its contig screen made by a job of its own, which CMD submits (its stdout's last line the SLURM job's id; `bash tools/eukore.sh sketch`, which runs `--stage sketch`), once the copies' checks are done; the package stage waits for it before the prune, and makes the sketch itself where the job is still pending then or ended without its end (since 2026-12-09) |
 | `--protal_sketch_mb MB` | 4 | the genome size, Mb, that has `--protal_sketch_kmers` entries (`protal sketch --kmers_mb`): a prokaryote's |
 | `--protal_sketch_exponent A` | 0.25 | the power of the genome's size over `--protal_sketch_mb` that scales its entries (`protal sketch --kmers_exponent`, protal 2.3.10 or later; since 2026-11-20): a genome 10,000 times the size has 10 times the entries; 1: in proportion |
@@ -732,19 +736,20 @@ the organelle searches' thresholds), a changed value makes its results again as 
 | step | version | its kept results, where the MAJOR is |
 |---|---|---|
 | `genome` | 4.0 | a genome's run: `done.json`'s `genome_record` (`genomes.GENOME_RECORD`; `--reversion` above) |
-| `process_plan` | 1.0 | which genomes and passes a process run takes: `WORK/process.nothing_left` holds every step's MAJOR |
+| `process_plan` | 2.0 | which genomes and passes a process run takes: `WORK/process.nothing_left` holds every step's MAJOR |
 | `protein_rows` | 1.0 | a locus' proteins' hmmalign rows, `WORK/align/<locus>.<HMM's MD5>` |
 | `qc_search`, `qc_cmsearch`, `qc_cmalign`, `qc_window_screen` | 1.0 | the checks' kept search parts in `WORK/qc/`: in their key |
 | `qc_uchime` | 2.0 | the kept UCHIME parts: in their key |
 | `ssu_models`, `ssu_regions` | 1.0 | the 18S' model calls and variable regions, `WORK/cmalign/models.*`, `ssu.*`, `unaligned.*` |
-| `rrna_audit` | 1.0 | a read's audit of its ends and flanks, in the regions caches' lines |
+| `rrna_audit` | 2.0 | a read's audit of its ends and flanks, in the regions caches' lines |
 | `rrna_join` | 1.0 | the 18S of joined pieces extracted again, `WORK/rrna/joined.*` |
 | `published_regions` | 4.0 | the published reads' regions, `WORK/published/regions.4.tsv` |
 | `markers` | 1.0 | Eukore's own marker set, `SOURCES/eukore_markers/` (its state's `recipe`) |
 | `organelle` | 5.0 | RefSeq's parsed organelle genes, `WORK/organelle/refseq_*`, and each assembly's search |
 | `organelle_candidates`, `organelle_one` | 1.0 | an assembly's search of its candidate contigs, and of one organelle a molecule |
-| `midori2_choice`, `reference_screen` | 1.0 | the MIDORI2 records screened and the screen's result, `WORK/reference_screen/<key>/` |
-| `prokaryote_screen_index` | 1.0 | the prokaryote screen's index of GTDB's sketches, `SOURCES/prokaryote_screen/` (its `state.json`'s `version`) |
+| `midori2_choice` | 1.0 | the MIDORI2 records screened, `WORK/reference_screen/<key>/chosen.tsv` (in the key) |
+| `reference_screen` | 2.0 | the screen's result, `WORK/reference_screen/<key>/`, its key also RefSeq's release and the `organelle` MAJOR (since 2026-12-23) |
+| `prokaryote_screen_index` | 2.0 | the prokaryote screen's index of GTDB's sketches, `SOURCES/prokaryote_screen/` (its `state.json`'s `version`) |
 | `prokaryote_contigs` | 1.0 | each sketch genome's contig screen by the k-mer rule, `WORK/prokaryote_contigs/<accession>.tsv` (in its key) |
 | `prokaryote_markers_reference` | 1.0 | the marker screen's DIAMOND reference, `SOURCES/prokaryote_screen/markers.dmnd` (its `markers.json`'s `version`; since 2026-12-20) |
 | `prokaryote_markers` | 1.0 | each sketch genome's DIAMOND hits of the marker screen, `WORK/prokaryote_markers/<accession>.tsv` (in its key; the rule is applied as they are read: a change to it searches nothing again; since 2026-12-20) |

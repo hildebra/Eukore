@@ -363,12 +363,14 @@ def minimap2_hits(minimap2, reference, windows, threads=1, log=None, secondary=S
 def vsearch_hits(vsearch, queries, reference, ident, threads=1, accepts=ACCEPTS, rejects=REJECTS, maxid=None,
                  tmp=None):
     """vsearch --usearch_global of a query FASTA on a reference FASTA (hits covering COVER of the query, of `ident` %
-    or more, under `maxid` % where given) -> {query: [(identity %, target)]}."""
+    or more, under `maxid` % where given) -> {query: [(identity %, target)]}. Both strands, as minimap2's (since
+    2026-12-23: a record stored reversed found its copies in other clades but none of its own clade's relatives, and
+    was called misnamed)."""
     with tempfile.TemporaryDirectory(dir=tmp) as work:
         out = os.path.join(work, "hits.tsv")
         cmd = [vsearch, "--usearch_global", queries, "--db", reference, "--id", f"{ident / 100:.4f}", "--iddef", "2",
                "--maxaccepts", str(accepts), "--maxrejects", str(rejects), "--query_cov", str(COVER),
-               "--strand", "plus", "--userout", out, "--userfields", "query+target+id",
+               "--strand", "both", "--userout", out, "--userfields", "query+target+id",
                "--threads", str(max(1, threads)), "--quiet"]
         if maxid is not None:
             cmd += ["--maxid", f"{maxid / 100:.4f}"]

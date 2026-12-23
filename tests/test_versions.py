@@ -24,6 +24,14 @@ class TestVersions(unittest.TestCase):
             self.assertRegex(v, r"^[1-9]\d*\.\d+$", step)
             self.assertRegex(step, r"^[a-z0-9_]+$")
 
+    def test_the_docs_name_every_version(self):
+        # docs/building.md's table (since 2026-12-23: three of its MAJORs were behind the code's)
+        with open(os.path.join(os.path.dirname(HERE), "docs", "building.md"), encoding="utf-8") as fh:
+            table = fh.read().split("| step | version |", 1)[1].split("\n\n", 1)[0]
+        said = {step: row.split("|")[2].strip() for row in table.splitlines()[2:]
+                for step in re.findall(r"`(\w+)`", row.split("|")[1])}
+        self.assertEqual(said, versions.STEPS)
+
     def test_the_constants_keep_their_values(self):
         # the values before 2026-11-19, so that every kept result stays good: a change here makes them again
         import eukore_build  # noqa: PLC0415
@@ -32,7 +40,7 @@ class TestVersions(unittest.TestCase):
                          (1, 1, 1, 1, 2))
         self.assertEqual(audit.AUDIT_RECORD, 2)  # 2 since 2026-11-20: the gene going on into a flank, insertions
         self.assertEqual(rrna.JOIN_RECORD, 1)
-        self.assertEqual(refscreen.VERSION, "1")
+        self.assertEqual(refscreen.VERSION, "2")  # 2 since 2026-12-23: relatives searched on both strands
         self.assertEqual((organelle.CACHE_VERSION, organelle.CANDIDATE_RECORD, organelle.ONE_ORGANELLE,
                           organelle.CHOICE_RECORD), (5, "candidates1", "one_organelle1", 1))
         self.assertEqual(eukore_build.PUBLISHED_REGIONS, "regions.4.tsv")

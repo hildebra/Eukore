@@ -331,19 +331,38 @@ def efetch(ids, length, tries=EFETCH_TRIES):
     raise OSError(f"NCBI's efetch answered in part {tries} times ({why}; the first id {ids[0]})")
 
 
+def esummary(env, key, start, n, tries=EFETCH_TRIES):
+    """The DocSum elements of n records of a search NCBI keeps (env, key: esearch's), from its start-th on, every one
+    answered (a record NCBI has no summary of by an ERROR of its own); asked again where not, then an OSError. Since
+    2026-12-23: a reply of status 200 holding one ERROR alone ("Search Backend failed") was read as no records, the
+    cache then complete for good without them."""
+    import xml.etree.ElementTree as ET  # noqa: PLC0415
+    why = ""
+    for _attempt in range(tries):
+        try:
+            reply = ET.fromstring(eutils("esummary.fcgi", db="protein", WebEnv=env, query_key=key, retstart=start,
+                                         retmax=SUMMARIES))
+        except ET.ParseError as e:  # cut short
+            why = str(e)
+            continue
+        docs, errors = list(reply.iter("DocSum")), [e.text for e in reply.iter("ERROR")]
+        if len(docs) + len(errors) >= n:
+            return docs
+        why = f"{len(docs)} summaries for {n} records" + (f", {errors[0]}" if errors else "")
+    raise OSError(f"NCBI's esummary answered in part {tries} times ({why}; from record {start})")
+
+
 def ncbi_proteins(term, path, log=print, scope=NCBI_SCOPE):
     """NCBI's proteins of an Entrez query within scope (default NCBI_SCOPE), PER_TAXON per organism (chosen()), kept
     in path (>accession taxid) -> [dict(accession, organism_id, sequence)]. path is written under another name and
-    renamed once every batch came whole (efetch()): a download that fails leaves no cache."""
-    import xml.etree.ElementTree as ET  # noqa: PLC0415
+    renamed once every batch came whole (esummary(), efetch()): a download that fails leaves no cache."""
     if not os.path.isfile(path):
         found = eutils("esearch.fcgi", db="protein", term=f"({term}) AND {scope}", usehistory="y", retmax=0)
         count = int(re.search(r"<Count>(\d+)</Count>", found).group(1))
         env, key = re.search(r"<WebEnv>(\S+)</WebEnv>", found).group(1), re.search(r"<QueryKey>(\d+)", found).group(1)
         summaries = []
         for start in range(0, count, SUMMARIES):
-            for doc in ET.fromstring(eutils("esummary.fcgi", db="protein", WebEnv=env, query_key=key,
-                                            retstart=start, retmax=SUMMARIES)).iter("DocSum"):
+            for doc in esummary(env, key, start, min(SUMMARIES, count - start)):
                 item = {i.get("Name"): i.text for i in doc.iter("Item")}
                 if item.get("AccessionVersion") and item.get("TaxId", "0") != "0":
                     summaries.append((item["AccessionVersion"], item["TaxId"], int(item.get("Length") or 0)))
@@ -889,9 +908,11 @@ def decoy_profile(row, marker, members_, member_scores, folder, kofam_db, hmmsea
     ways: not the marker's fragment), aligned to the marker's first target profile (hmmalign --trim) and built
     (hmmbuild)."""
     from .benchmarks import kmers  # noqa: PLC0415
-    tag = query_tag(row["ncbi"], DECOY_SCOPE)
-    got = read_proteins(os.path.join(folder, decoy_proteins(row)))  # fetch_inputs fetched them
-    seqs = {r["accession"]: r["sequence"] for r in got if r["sequence"]}
+    path = os.path.join(folder, decoy_proteins(row))  # fetch_inputs fetched them
+    seqs = {r["accession"]: r["sequence"] for r in read_proteins(path) if r["sequence"]}
+    # the scores kept by both files they are of (since 2026-12-23: by the query alone, so that proteins fetched again,
+    # or other KOs' profiles, were read with the scores of before: a KeyError, or proteins never scored)
+    tag = hashlib.md5((util.md5(kofam_db) + util.md5(path)).encode()).hexdigest()[:10]
     scores = score(seqs, kofam_db, hmmsearch, threads,
                    os.path.join(folder, f"scores.decoy-{row['decoy']}.{tag}.tsv.gz"))
     targets, p5 = set(marker["targets"]), member_scores[int(CUTOFF_QUANTILE * (len(member_scores) - 1))]

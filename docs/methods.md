@@ -189,7 +189,8 @@ The 30 loci themselves are EukDetect2's choice among the BUSCOs it kept after it
   `/gene`, else `/product`; rbcS, the small subunit, is not rbcL, nor the plastid's cytochrome b6 or b559 CYTB). Of a species' records, the one with the most of these genes, then its own taxid's, then the
   longest.
 - **Else its own assembly's organelle molecules**, those NCBI's FASTA titles name a mitochondrion, chloroplast, plastid
-  or apicoplast (since 2026-11-10 also a kinetoplast, maxicircle, minicircle, chromatophore or cyanelle). nhmmer
+  or apicoplast (since 2026-11-10 also a kinetoplast, maxicircle, minicircle, chromatophore or cyanelle; since
+  2026-12-23 also "mitochondrial DNA" or "mitochondrial genome" where the title's part ends, DDBJ's wording). nhmmer
   finds each gene, queried with that gene of the 3 nearest RefSeq species (its exons joined);
   barrnap the rRNA nhmmer misses (`--kingdom mito` in animals' mitochondria, `bac` elsewhere). This runs after the
   genomes in the process stage, and again in the package stage before the prune, on the organelle molecules the
@@ -205,7 +206,9 @@ The 30 loci themselves are EukDetect2's choice among the BUSCOs it kept after it
   2026-11-15 a candidate gives genes only where nhmmer or miniprot find a protein-coding gene of the organelle on it
   (a nuclear contig of a plastome's length holds an rRNA-like stretch more easily than a COX1 or rbcL), barrnap's
   bacterial models are not run on candidates (a contaminant's 16S became an organelle's), a contig the
-  mitochondrion's genes are on is no plastid candidate, and its genes are flagged `candidate_contig` (medium).
+  mitochondrion's genes are on is no plastid candidate, and its genes are flagged `candidate_contig` (medium; the flag
+  reaches the package since 2026-12-23). A search with candidates stays good once the genome is pruned (since
+  2026-12-23).
 - **One molecule, one organelle** (since 2026-11-19): a molecule the genome titles an organelle is no candidate of
   the other, and in a species that can hold a plastid (not an animal or a fungus) a mitochondrion's candidate needs
   its COX1 or COX3: a plastid holds homologues of the mitochondrion's other protein-coding genes (petB and petD, the

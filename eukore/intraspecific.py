@@ -153,16 +153,15 @@ def barcode_gap(panel_species, rep_markers, extra_markers, species_of, inter, ot
     for marker, db in others.items():  # the representatives' nearest other species, where not known
         query = {name: s for name, s in by_marker.get(marker, {}).items()
                  if name.split("|")[1] == panel_species.get(int(name.split("|")[0]))}
-        best = {}
+        best, cache = {}, {}  # name -> (its nearest other species' identity, its depth)
         for q, t, ident in _pairs(query, db, vsearch, threads, maxaccepts=64) or ():  # failed: not known
-            if q.split("|")[0] != t.split("|")[0] and ident > best.get(q, (0.0, None))[0]:
-                best[q] = (ident, int(t.split("|")[0]))
-        cache = {}
+            sp, other = int(q.split("|")[0]), int(t.split("|")[0])
+            if sp != other and ident >= best.get(q, (0.0, None))[0]:
+                # of species as near, the closest relative (since 2026-12-23: the one vsearch named first)
+                near = (ident, qc.depth(ncbi, sp, other, cache) if ncbi is not None else None)
+                best[q] = max(best.get(q, near), near)
         for name in query:
-            sp = int(name.split("|")[0])
-            ident, other = best.get(name, (None, None))
-            inter[(sp, marker)] = None if ident is None else (
-                ident, qc.depth(ncbi, sp, other, cache) if ncbi is not None else None)
+            inter[(int(name.split("|")[0]), marker)] = best.get(name)
     out = []
     for marker, seqs in sorted(by_marker.items()):
         hits = collections.defaultdict(dict)

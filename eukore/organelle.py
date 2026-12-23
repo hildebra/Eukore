@@ -102,8 +102,11 @@ def fetch(src_dir, download, log=print):
         index = os.path.join(folder, f"{kind}.html")
         download(f"{REFSEQ_RELEASE}/{kind}/", index)
         with open(index) as fh:
-            names += sorted({m.group(1) for m in RELEASE_FILE.finditer(fh.read()) if m.group(2) == kind})
+            found = sorted({m.group(1) for m in RELEASE_FILE.finditer(fh.read()) if m.group(2) == kind})
         os.remove(index)
+        if not found:  # since 2026-12-23: a page naming none (a maintenance page) was kept as an empty release for good
+            raise OSError(f"{REFSEQ_RELEASE}/{kind}/ lists no {kind} file")
+        names += found
     for name in names:
         dest = os.path.join(folder, name)
         if not os.path.isfile(dest):
@@ -370,7 +373,8 @@ def in_frame(parts, quals):
 TRANSL_EXCEPT = re.compile(r"pos:(complement\()?(\d+)(?:\.\.(\d+))?\)?,\s*aa:(\w+)")
 EXCEPT_AA = {"Ala": "A", "Arg": "R", "Asn": "N", "Asp": "D", "Cys": "C", "Gln": "Q", "Glu": "E", "Gly": "G",
              "His": "H", "Ile": "I", "Leu": "L", "Lys": "K", "Met": "M", "Phe": "F", "Pro": "P", "Ser": "S",
-             "Thr": "T", "Trp": "W", "Tyr": "Y", "Val": "V", "Sec": "U", "Pyl": "O", "Other": "X", "Xaa": "X"}
+             "Thr": "T", "Trp": "W", "Tyr": "Y", "Val": "V", "Sec": "U", "Pyl": "O", "Other": "X", "Xaa": "X",
+             "OTHER": "X"}  # as INSDC writes it (since 2026-12-23)
 
 
 def transl_excepts(parts, quals):
@@ -548,10 +552,12 @@ def release_sizes(files):
 
 def rules_text():
     """What a RefSeq record's genes are named and cut by, as text (refseq_genes' key): the protein-coding genes' rules,
-    the rRNA's patterns, the spacer's lengths. A rule changed parses the release again without CACHE_VERSION raised."""
+    the rRNA's patterns, the spacer's lengths, /transl_except's amino acids (since 2026-12-23). A rule changed parses
+    the release again without CACHE_VERSION raised."""
     rules = [(name, kind, sorted(names), products.pattern, by_product)
              for name, kind, names, products, by_product in CDS_RULES]
-    return repr((rules, NUMBER.pattern, SMALL.pattern, LARGE.pattern, SPACER_FLANK, SPACER_MAX))
+    return repr((rules, NUMBER.pattern, SMALL.pattern, LARGE.pattern, SPACER_FLANK, SPACER_MAX,
+                 sorted(EXCEPT_AA.items())))
 
 
 MADE_POLL = 30  # seconds between a waiting build's looks for the file another build makes (made_once)
@@ -1024,6 +1030,11 @@ def assembly_rows(path):
     return [dict(zip(head, line.rstrip("\n").split("\t"))) for line in lines[1:] if line.strip()]
 
 
+def candidate_rows(path):
+    """The genes of candidate contigs in an assembly's search file, [] where it is not there."""
+    return [r for r in assembly_rows(path) if r.get("candidate") == "t"] if os.path.isfile(path) else []
+
+
 MODELS = ("nhmmer", "miniprot")  # the assembly pass' protein-coding gene models: nhmmer's hits alone, or with miniprot's
 SAVED = "organelle.fna.gz"  # metadata.ORGANELLE: a genome's organelle molecules its scan kept
 
@@ -1097,12 +1108,12 @@ def run_assembly(args):
     (search_key), written as they came: a worker that computed them again computed them by its own module, not
     the caller's (a forkserver's or spawn's worker imports it anew: a CACHE_VERSION raised in the caller was not).
     Since 2026-11-19 a 14th, whether the species can hold a plastid (organelles_of; a caller of before: whether its
-    plastid is searched): its mitochondrion's candidate contigs need a gene of MITO_OWN."""
+    plastid is searched): its mitochondrion's candidate contigs need a gene of MITO_OWN. Since 2026-12-23, without the
+    genome (pruned), the candidate contigs' genes the out file holds from the search before are kept."""
     acc, path, out, animal, queries, barrnap, nhmmer, threads, *more = args
     proteins, codes, miniprot, genome, given, plastid = (list(more) + [None] * 3)[:6] if more \
         else ({}, {}, None, None, None, None)
     plastid = "plastid" in queries if plastid is None else plastid
-    candidates = 0
     try:  # the molecules metadata.describe kept (since 2026-11-08), else the genome read again
         molecules = saved_molecules(path) if os.path.basename(path) == SAVED else organelle_molecules(path)
         # no candidate: a molecule the genome titles an organelle (since 2026-11-19: a titled plastid was the
@@ -1113,14 +1124,15 @@ def run_assembly(args):
         # the candidate contigs (since 2026-11-14) of each organelle the genome titles no molecule of, its FASTA read
         # once for them all (candidate_sets; since 2026-11-28)
         untitled = [k for k in KINDS if k in queries and not any(m[1] == k for m in molecules)]
-        nominees = candidate_sets(genome, untitled, animal) if untitled and genome and os.path.isfile(genome) else {}
+        there = bool(genome) and os.path.isfile(genome)
+        nominees = candidate_sets(genome, untitled, animal) if untitled and there else {}
+        before = [] if there else candidate_rows(out)
         for organelle, kingdom in (("mitochondrion", "mito" if animal else "bac"), ("plastid", "bac")):
             if organelle not in queries:  # RefSeq's record taken, or none to hold
                 continue
             group, nominated = [m for m in molecules if m[1] == organelle], False
             if not group and organelle in nominees:
                 group, nominated = [m for m in nominees[organelle] if m[0] not in taken], True
-                candidates += len(group)
             found = nhmmer_genes(group, queries.get(organelle, []), nhmmer, threads)
             if not nominated:  # barrnap's bacterial models on a nuclear contig call a contaminant's 16S an organelle's
                 for (_k, gene), (row, copies) in barrnap_genes(group, barrnap, kingdom, threads).items():
@@ -1129,6 +1141,9 @@ def run_assembly(args):
                 found = with_miniprot(found, miniprot_genes(group, proteins.get(organelle, {}), miniprot,
                                                             codes.get(organelle, 1), threads),
                                       codes.get(organelle, 1))
+            if before and organelle in untitled:
+                found, nominated = {r["gene"]: r for r in before if r["organelle"] == organelle
+                                    and r["seqid"] not in taken}, True
             if nominated:  # since 2026-11-15 (the audit's O1): a candidate contig's genes only on a contig holding a
                 # protein-coding gene of the organelle (a nuclear contig of a plastome's length holds an rRNA-like
                 # stretch more easily than a COX1 or rbcL), flagged candidate_contig; since 2026-11-19 a
@@ -1191,28 +1206,37 @@ def assembly_pass(work_folder, job_map, genome_of, chosen, ncbi, barrnap, nhmmer
         # a genome small enough whose file is here: its candidate contigs searched where it titles no organelle
         # molecule (since 2026-11-14; its models key says so, so that such a genome is searched again once; since
         # 2026-11-19 that of a species that can hold a plastid ONE_ORGANELLE: one molecule under one organelle)
-        genome = genome_of(acc) if job.get("kind") != "transcriptome" and 0 < (job.get("size") or 0) \
-            <= CANDIDATE_GENOME else None
+        small = job.get("kind") != "transcriptome" and 0 < (job.get("size") or 0) <= CANDIDATE_GENOME
+        genome = genome_of(acc) if small else None
         genome = genome if genome and os.path.isfile(genome) else None
-        key = search_models(miniprot, genome, plastid)
+        keys = [search_models(miniprot, genome, plastid)]
+        if small and not genome:  # pruned: its search with its candidates stays good (since 2026-12-23: until then
+            keys.append(search_models(miniprot, True, plastid))  # made again without them, their genes lost)
         # since 2026-11-10 searched again also where it was searched with other inputs (search_key: the queries of
         # another release, another genetic code, other thresholds, a CACHE_VERSION raised); the key made here alone
         # and handed to the task (since 2026-11-11: a forkserver's worker made it again by its own module)
-        inputs = [f"{k}={search_key(k, animal, queries[k], proteins[k], codes[k], key)}" for k in KINDS if k in need]
-        asked.append((acc, assembly_file(work_folder, acc), animal, queries, proteins, codes, genome, inputs, plastid,
-                      (need, set(inputs), key)))
+        searches = {key: [f"{k}={search_key(k, animal, queries[k], proteins[k], codes[k], key)}"
+                          for k in KINDS if k in need] for key in keys}
+        asked.append((acc, assembly_file(work_folder, acc), animal, queries, proteins, codes, genome,
+                      searches[keys[0]], plastid, (need, searches)))
+    without = {}  # assembly searched again without its genome -> its candidate contigs' genes of the search before
 
     def look(item):
         """An assembly's search file and its molecules, or None where it is searched already or not there: asked of
         READ_THREADS assemblies at once (since 2026-11-11: one after another, each a file of WORK/organelle and its
         packed genome's molecules read from the shared file system)."""
-        acc, out, *_x, check = item
+        acc, out, *_x, genome, _inputs, _plastid, check = item
         if searched_already(out, *check):
             return None
         # asked of the assemblies to search alone (since 2026-11-10: of every assembly; a packed genome's saved
         # molecules are written out for the search, store.py)
         path = (saved_of(acc) if saved_of else None) or genome_of(acc)
-        return path if os.path.isfile(path) else None
+        if not os.path.isfile(path):
+            return None
+        kept = [] if genome else candidate_rows(out)
+        if kept:
+            without[acc] = len(kept)
+        return path
     todo = [(acc, path, out, animal, queries, barrnap, nhmmer, threads, proteins, codes, miniprot, genome, inputs,
              plastid)
             for (acc, out, animal, queries, proteins, codes, genome, inputs, plastid, _c), path
@@ -1228,6 +1252,10 @@ def assembly_pass(work_folder, job_map, genome_of, chosen, ncbi, barrnap, nhmmer
     sizes = dict(zip((item[0] for item in todo), util.threaded(size, todo)))  # asked at once: the shared file system
     todo.sort(key=lambda item: (-sizes[item[0]], item[0]))  # the largest first (since 2026-11-16): none left last
     log(f"organelle genes: {len(todo)} assemblies to search" + (", each under its genome's claim" if claim else ""))
+    if without:
+        log(f"WARNING: organelle genes: {len(without)} assemblies searched again without their genomes (pruned; e.g. "
+            f"{sorted(without)[:3]}): the {sum(without.values())} genes of their candidate contigs taken from the "
+            "search before")
     failed, elsewhere = 0, 0
     # under its genome's claim (since 2026-11-11), where several builds on a WORK (a SLURM array's tasks) share them
     checks = {item[0]: item[-1] for item in asked}
@@ -1262,21 +1290,22 @@ def assembly_pass(work_folder, job_map, genome_of, chosen, ncbi, barrnap, nhmmer
 ELSEWHERE = qc.ELSEWHERE  # run_claimed's genes where another build holds the genome or searched it meanwhile
 
 
-def searched_already(out, need, same, models):
-    """Whether an assembly's search file (out) holds the organelles of need searched with these inputs (same:
-    search_key's) and models: searched again for genes added since (CYTB, rbcL, matK, tufA: 2026-11-07), other models,
+def searched_already(out, need, searches):
+    """Whether an assembly's search file (out) holds the organelles of need searched by one of searches ({models key:
+    its inputs, search_key's}): searched again for genes added since (CYTB, rbcL, matK, tufA: 2026-11-07), other models,
     or other inputs (since 2026-11-10; a file of before holds no `inputs` and is searched again, once: accepted, as
     nothing says what it was searched with)."""
     if not os.path.isfile(out):
         return False
     got = searched_of(out)
-    return all(set(GENES_OF[k]) <= got.get(k, set()) for k in need) and got.get("models", {"nhmmer"}) == {models} \
-        and set(same) <= got.get("inputs", set())
+    return all(set(GENES_OF[k]) <= got.get(k, set()) for k in need) and any(
+        got.get("models", {"nhmmer"}) == {models} and set(inputs) <= got.get("inputs", set())
+        for models, inputs in searches.items())
 
 
 def run_claimed(args):
     """run_assembly under its genome's claim (a pool's task: claim, a function of an accession -> a context that
-    yields whether this build holds it (genomes.claimed's), searched_already's need, same and models, run_assembly's
+    yields whether this build holds it (genomes.claimed's), searched_already's need and searches, run_assembly's
     args), since 2026-11-11: several builds on a WORK (a SLURM array's tasks) search each assembly once -> run_assembly's
     (accession, genes, why), genes ELSEWHERE where another build holds the genome or searched it meanwhile."""
     claim, check, item = args
@@ -1333,7 +1362,8 @@ def collect(ncbi, job_map, species_set, chosen, work_folder):
                                             regions=r.get("regions") or "-", cds=coding_of(r, seq),
                                             # not a column of genes.tsv: check reads it (table_of)
                                             transl_table=r.get("transl_table") or "-",
-                                            transl_except=r.get("transl_except") or "-")))
+                                            transl_except=r.get("transl_except") or "-",
+                                            candidate=r.get("candidate") or "-")))  # confidence reads it
     return out
 
 

@@ -94,6 +94,12 @@ class PanelTest(unittest.TestCase):
             self.assertEqual((got["m1"]["assemblies"], got["m1"]["inter_max"], got["m1"]["resolved"]), (3, "95.0", "t"))
             self.assertEqual(got["m2"]["resolved"], "f")
             self.assertGreater(float(got["m1"]["gap"]), 0)
+            # a species of no rank shared as near as its congener, named first (the stand-in's order): the congener is
+            # its nearest (since 2026-12-23)
+            near = others["m1"]["27291|P"]
+            rows = intraspecific.barcode_gap({4932: "Y"}, rep, extra, species_of, {},
+                                             {"m1": {"10090|M": near, "27291|P": near}}, ncbi, fx.vsearch(tmp))
+            self.assertEqual([(r["resolved"], r["inter_rank"]) for r in rows if r["marker"] == "m1"], [("t", "genus")])
             # a BUSCO's nearest other species given (qc.check's): not measured again
             rows = intraspecific.barcode_gap({4932: "Y"}, rep, extra, species_of, {(4932, "m1"): 99.9}, {}, ncbi,
                                              fx.vsearch(tmp))

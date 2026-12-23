@@ -342,6 +342,45 @@ class CandidateTest(unittest.TestCase):
                 self.assertIn(f"models:nhmmer+{organelle.CANDIDATE_RECORD}\t", fh.readline())
 
 
+    def test_a_candidates_genes_outlive_its_genome(self):
+        # since 2026-12-23: once the prune had deleted a genome, its search with its candidate contigs was made again
+        # without them and their genes lost; and their flag, dropped by collect, never reached the package
+        from unittest import mock  # noqa: PLC0415
+        with tempfile.TemporaryDirectory() as tmp:
+            ncbi = ncbi_mod.Ncbi(fx.taxdump(os.path.join(tmp, "taxdump.tar.gz")))
+            src, work = os.path.join(tmp, "sources"), os.path.join(tmp, "work", "organelle")
+            release(src)
+            chosen = organelle.choose(organelle.refseq_genes(src, work, ncbi, lambda _t: 0), ncbi)
+            path, saved = genomes.genome_file(tmp, YEAST), os.path.join(tmp, organelle.SAVED)
+
+            def genome():
+                with gzip.open(path, "wt") as fh:
+                    fh.write(f">c1 a contig\n{random_seq(40_000, 5)}\n>c2 a contig\n{random_seq(6500, 6)}{'AT' * 3250}\n")
+            genome()
+            gzip.open(saved, "wt").close()  # the scan's: the genome titles no organelle molecule
+            jobs = {YEAST: dict(accession=YEAST, species_taxid=4932, taxid=559292, size=53_000)}
+            barrnap, nhmmer = fx.tool(tmp, "barrnap", BARRNAP), fx.tool(tmp, "nhmmer", NHMMER)
+            out, said = organelle.assembly_file(work, YEAST), []
+
+            def run():
+                ran = organelle.assembly_pass(work, jobs, lambda a: genomes.genome_file(tmp, a), chosen, ncbi, barrnap,
+                                              nhmmer, 1, 1, said.append, saved_of=lambda _a: saved)
+                return ran, organelle.searched_of(out)["models"], [r["gene"] for r in organelle.candidate_rows(out)]
+            with_them = {f"nhmmer+{organelle.CANDIDATE_RECORD}"}
+            self.assertEqual(run(), ((1, 0), with_them, ["COX1"]))
+            (_name, _seq, row), = organelle.collect(ncbi, jobs, {4932}, chosen, work)
+            self.assertIn("candidate_contig", organelle.confidence(dict(row, own_species="t"))[1])
+            os.remove(path)
+            self.assertEqual(run(), ((0, 0), with_them, ["COX1"]))
+            self.assertFalse([line for line in said if "WARNING" in line], said)
+            with mock.patch.object(organelle, "MAX_EVALUE", 1e-9):  # searched with other inputs: made again, said
+                self.assertEqual(run(), ((1, 0), {"nhmmer"}, ["COX1"]))
+                self.assertIn("the 1 genes of their candidate contigs", "".join(said))
+                self.assertEqual(run(), ((0, 0), {"nhmmer"}, ["COX1"]))
+                genome()  # there again: its candidates searched
+                self.assertEqual(run(), ((1, 0), with_them, ["COX1"]))
+
+
 class JoinTest(unittest.TestCase):
     def test_hits_joined_in_the_querys_order_alone(self):
         # a 16 kb mitochondrion opened inside COX1: its first half at the molecule's end, its second at its start;
@@ -428,7 +467,7 @@ class AssemblyTest(unittest.TestCase):
             self.assertEqual(run(), (0, 0))  # searched: not asked again
             # searched by another build between the plan and the claim: left
             item = (YEAST, "unused", out, False, {}, barrnap, nhmmer, 1)
-            self.assertEqual(organelle.run_claimed((claim, ([], set(), "nhmmer"), item)),
+            self.assertEqual(organelle.run_claimed((claim, ([], {"nhmmer": []}), item)),
                              (YEAST, organelle.ELSEWHERE, None))
             # one build at a time makes a file; the others wait for it
             path, made = os.path.join(tmp, "once", "x.tsv"), []
@@ -837,11 +876,13 @@ class AuditTest(unittest.TestCase):
               ("transl_except", f"(pos:{d - 40},aa:TERM)")]),  # a stop completed by poly-A: no amino acid
             ("CDS", [f"join({a}..{a + 8},{a + 9}..{b})"],  # the codon in its second exon
              [("gene", "atp6"), ("transl_except", f"(pos:{tga}..{tga + 2},aa:Trp)")]),
-            ("CDS", [f"{a}..{b}"], [("gene", "COX3"), ("transl_except", f"(pos:{tga + 1}..{tga + 3},aa:Trp)")])],
+            ("CDS", [f"{a}..{b}"], [("gene", "COX3"), ("transl_except", f"(pos:{tga + 1}..{tga + 3},aa:Trp)")]),
+            ("CDS", [f"{a}..{b}"], [("gene", "CYTB"), ("transl_except", f"(pos:{tga}..{tga + 2},aa:OTHER)")])],
             seq)
         got = organelle.record_genes(rec, "mitochondrion")
-        self.assertEqual({g: got[g]["transl_except"] for g in ("nad1", "nad5", "atp6", "COX3")},
-                         {"nad1": "5:W", "nad5": "5:U", "atp6": "5:W", "COX3": "-"})  # COX3's: off its frame
+        self.assertEqual({g: got[g]["transl_except"] for g in ("nad1", "nad5", "atp6", "COX3", "CYTB")},
+                         {"nad1": "5:W", "nad5": "5:U", "atp6": "5:W", "COX3": "-",  # COX3's: off its frame
+                          "CYTB": "5:X"})  # INSDC's capitals (since 2026-12-23)
         self.assertEqual(organelle.with_excepts(*gencode.protein_of(coding, 1), got["nad1"]["transl_except"]),
                          ("MKKKKWKKKK", 0))
         self.assertEqual(organelle.with_excepts("MKA", 0, "1:W"), ("MKA", 0))  # not a stop there: as it is
@@ -934,6 +975,23 @@ class AuditTest(unittest.TestCase):
                 self.assertNotEqual(organelle.rules_text(), before)
             finally:
                 organelle.SPACER_MAX -= 1
+            for aa in ("OTHER", "Trp"):  # /transl_except's amino acids too (since 2026-12-23)
+                self.assertIn(repr((aa, organelle.EXCEPT_AA[aa])), before)
+
+    def test_a_listing_without_files_is_no_release(self):
+        # since 2026-12-23: a page naming no file (a maintenance page) was kept as an empty release for good
+        pages = {"mitochondrion": "mitochondrion.1.genomic.gbff.gz", "plastid": "down for maintenance"}
+
+        def download(url, dest):
+            with open(dest, "w") as fh:
+                fh.write(pages.get(url.rstrip("/").rsplit("/", 1)[1], "a file"))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(OSError, "lists no plastid file"):
+                organelle.fetch(tmp, download, lambda _t: 0)
+            self.assertEqual(organelle.release_files(tmp), [])
+            pages["plastid"] = "plastid.1.genomic.gbff.gz"
+            organelle.fetch(tmp, download, lambda _t: 0)  # asked again
+            self.assertEqual([os.path.basename(p) for p in organelle.release_files(tmp)], list(pages.values()))
 
     def test_a_search_written_with_the_callers_key(self):
         # since 2026-11-11 the search's key is assembly_pass' own, handed to the task and written as it came: a worker
