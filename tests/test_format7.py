@@ -108,6 +108,14 @@ class TreeTest(unittest.TestCase):
         self.assertEqual(tree.place_label("k__Metazoa;p__Nematoda;c__unclassified;o__unclassified;f__unclassified;"
                                           "g__unclassified;s__unclassified"), (3, "Nematoda"))
         self.assertIsNone(tree.place_label("k__unclassified;p__unclassified"))
+        # an organelle read's kingdom is no taxon (EUKARYOME labels some by a class as their genus): its species under
+        # the genus the tree holds, a genus the tree lacks nowhere; a bacterium's label nowhere
+        read = "k___mitochondrion;p__unclassified;c__unclassified;o__unclassified;f__unclassified;g__"
+        node = tree.place_label(read + "Saccharomyces;s__paradoxus")
+        self.assertEqual((node, tree.parent[node]), ((9, "Saccharomyces_paradoxus"), (8, "Saccharomyces")))
+        self.assertIsNone(tree.place_label(read + "Saccharomycetes;s__unclassified"))
+        self.assertIsNone(tree.place_label("k___Bacteria;p__unclassified;g__Saccharomyces;s__unclassified"))
+        self.assertFalse([n for n in tree.parent if n[1].startswith("_")])
 
     def test_ncbi_taxa_placed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -164,6 +172,9 @@ HARMONY_ROWS = [
      "Caligus", ""),
     ("Obazoa", "Metazoa", "Bilateria", "Arthropoda", "Crustacea", "Hexanauplia", "Porocephalida", "Linguatulidae",
      "Linguatula", ""),
+    # a genus of an order's name (EUKARYOME 2.1's Bicosoecida in Borokaceae)
+    ("Obazoa", "Metazoa", "Bilateria", "Arthropoda", "Crustacea", "Hexanauplia", "Porocephalida", "Linguatulidae",
+     "Calanoida", ""),
     ("Archaeplastida", "Rhodoplantae", "Rhodophyta", "Cyanidiophyta", "Cyanidiophytina", "Cyanidiophyceae",
      "Cyanidiales", "Cyanidiaceae", "Galdieria", ""),
     ("Archaeplastida", "Rhodoplantae", "Rhodophyta", "Rhodophyta", "Rhodophytina", "Bangiophyceae", "Bangiales",
@@ -180,7 +191,8 @@ HARMONY_NODES = [
     (6450, 6449, "genus", "Clypeostoma"), (6451, 6450, "species", "Clypeostoma nortoni"),
     (6656, 33208, "phylum", "Arthropoda"), (6657, 6656, "class", "Copepoda"), (6658, 6657, "order", "Calanoida"),
     (6659, 6658, "family", "Calanidae"), (6660, 6659, "genus", "Calanus"),
-    (6661, 6660, "species", "Calanus finmarchicus"), (6662, 6657, "order", "Mormonilloida"),
+    (6661, 6660, "species", "Calanus finmarchicus"), (6675, 6658, "species", "Calanoida sp. X1"),
+    (6662, 6657, "order", "Mormonilloida"),
     (6663, 6662, "family", "Mormonillidae"), (6664, 6663, "genus", "Mormonilla"),
     (6665, 6664, "species", "Mormonilla phasma"), (6666, 6657, "order", "Siphonostomatoida"),
     (6667, 6666, "family", "Caligidae"), (6668, 6667, "genus", "Caligus"), (6669, 6668, "species", "Caligus elongatus"),
@@ -223,6 +235,12 @@ class HarmonyTest(unittest.TestCase):
         self.assertEqual(how, "upward")
         self.assertTrue(text.endswith(";Mammalia;Alcyonacea(Mammalia);Chrysochloridae;Zebra(Chrysochloridae);"
                                       "Zebra_striata"), text)
+
+    def test_a_species_of_an_order_alone_is_of_no_genus_of_its_name(self):
+        # NCBI gives Calanoida sp. X1 no genus: its name's first word is its order
+        how, text = self.lineage(eukaryome.Tree.from_classification(HARMONY_ROWS), 6675)
+        self.assertEqual(how, "upward")
+        self.assertIn(";Hexanauplia;Calanoida;", text)
 
     def test_a_genus_classified_otherwise_within_ncbis_taxon_is_eukaryomes(self):
         # EUKARYOME's classification is Eukore's where NCBI's taxon holds it: Galdieria in Cyanidiophyta, under its
@@ -726,8 +744,8 @@ class BuildTest(unittest.TestCase):
         self.assertEqual((genes["EUK_EUK8"]["species_taxid"], genes["EUK_EUK8"]["name"],
                           genes["EUK_EUK8"]["source"]), (9606, "12S", "EUKARYOME"))
         self.assertEqual((genes["EUK_EUK10"]["organelle"], genes["EUK_EUK10"]["name"]), ("nucleomorph", "18S"))
-        self.assertEqual([eukore_build.eukaryome_kind(x) for x in ("k__Fungi;p__X", "k___plastid;p__X",
-                                                                   "k___Archaea;p__X", "k___pseudogene.Fungi;p__X")],
+        self.assertEqual([eukaryome.compartment(x) for x in ("k__Fungi;p__X", "k___plastid;p__X",
+                                                             "k___Archaea;p__X", "k___pseudogene.Fungi;p__X")],
                          ["nuclear", "plastid", None, None])
 
 

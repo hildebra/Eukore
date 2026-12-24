@@ -36,7 +36,7 @@ Eukore is two things:
 
 It is made for tools that detect and profile eukaryotes in metagenomes (protal reads it as its only source of
 eukaryote marker genes, rRNA and names), and for anyone needing clean eukaryote marker genes: phylogenetics, primer
-design, barcoding, contamination screens. Eukore's version is 0.2.12 (package format 10); it was named EUKDB until
+design, barcoding, contamination screens. Eukore's version is 0.2.13 (package format 10); it was named EUKDB until
 2026-11-06.
 
 <p align="center">
@@ -501,6 +501,12 @@ package's typical use; `--read_low` keeps them), so its next numbers will differ
 
   The build itself: a worker killed, a file unreadable for a moment, a refused download or a dead job's lock no longer
   ends a long job or loses a genome unsaid.
+- **0.2.13** (2026-12-24, package format 10 unchanged, not run on a full build yet): no species under a clade of its
+  name alone. 28 species (Dothideomycetes sp. NU332, Chaetothyriales sp. BF4, ...; 14 of the genomes in protal's r226
+  database) stood in a kingdom `_mitochondrion` that is no taxon but EUKARYOME's tag of its organelle reads, and 4 in a
+  genus named after their order or phylum (Bicosoecida sp. CB-2014, ...); each is now in its genus or nearest NCBI
+  clade. EUKARYOME's organelle records no longer add genera of their own to the tree
+  ([methods.md](docs/methods.md)).
 - **Changes by format**: [docs/FORMAT.md](docs/FORMAT.md#changes). Format 6 (2026-11-09) brought the four confidence
   tiers, checked coding sequences, a Duplicated locus' copy chosen by lineage, the owner of a shared sequence, the
   18S checked to be a nucleus'.

@@ -925,6 +925,17 @@ EUKARYOME's one tree, whose higher taxa are one name each.
     voted for it beside Hexanauplia, and Copepoda was learned as nothing. The figures below were measured without a
     build, so without that order.
 
+  A fifth fault, fixed 2026-12-24 (0.2.13; protal's database r226 v52 showed it):
+
+  - *A species under a clade of its name alone.* The genus of a species NCBI gives none is its name's first word, which
+    for Dothideomycetes sp. NU332 or Chaetothyriales sp. BF4 is a class or an order. EUKARYOME labels some of its
+    organelle reads with such a name as the genus, under a kingdom `k___mitochondrion` that is its tag of the compartment,
+    and the tree took both as taxa. A first word that is a ranked taxon above the species in NCBI is now no genus (an NCBI
+    clade of no rank does not count: the bryozoan genus Pherusella is one), and an organelle read's label is placed by the
+    ranks the tree holds, its kingdom none of them, adding a species under a genus the tree has but no genus.
+    On the release 2026.11's 328,261 species (its `species.tsv`, EUKARYOME 2.1) 39 change lineage, each of them read: 28
+    leave `_mitochondrion`, 4 a false genus of a true phylum, 7 a homonym's suffix with nothing left to tell from.
+
   | NCBI taxa whose species stand under two or more EUKARYOME taxa of their rank (species not in the largest) | main (0.2.6) | now |
   |---|---|---|
   | phylum (of 77) | 14 (670) | 10 (641) |

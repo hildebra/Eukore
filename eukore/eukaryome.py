@@ -57,6 +57,21 @@ MATCHES = ("species", "synonym", "genus", "name", "upward", "none", "label")
 TABLE_COLUMNS = ("name", "rank", "parent", "parent_rank", "source", "ncbi_taxid")
 TABLE = "taxonomy/eukaryome.tsv"
 INCERTAE = ".incertae.sedis"
+# EUKARYOME's tags (its kingdom `k___<tag>`) of a record of no nucleus: an organelle's SSU, taken as an organelle gene;
+# a prokaryote's SSU and a pseudogene are left out (EUKARYOME 2.1's SSU set: 2,054 mitochondrion, 396 nucleomorph,
+# 248 plastid, 5 apicoplast, 1 chromatophore, 669 Bacteria, 188 Archaea, 7 pseudogene; its long reads mostly the same
+# ids)
+ORGANELLE_TAGS = {"k___mitochondrion": "mitochondrion", "k___plastid": "plastid", "k___nucleomorph": "nucleomorph",
+                  "k___Apicoplast": "plastid", "k___apicoplast": "plastid", "k___chromatophore": "plastid"}
+
+
+def compartment(label):
+    """A EUKARYOME label's compartment: `nuclear`, an organelle (ORGANELLE_TAGS), or None (a prokaryote's SSU, a
+    pseudogene: left out)."""
+    k = label.split(";", 1)[0]
+    if not k.startswith("k___"):
+        return "nuclear"
+    return ORGANELLE_TAGS.get(k)
 
 
 def clean(name):
@@ -306,17 +321,23 @@ class Tree:
     def place_label(self, label):
         """A EUKARYOME label (k__Fungi;p__...;g__Genus;s__epithet, unnamed ranks `unclassified`) -> its node (the
         deepest rank it names; the species, family or genus the tree lacks added under the deepest it holds), or None
-        for a label naming nothing."""
+        for a label naming nothing. An organelle read's kingdom is its compartment (`k___mitochondrion`), no taxon: it is
+        placed by the ranks the tree holds, None where it holds none (since 2026-12-24: until then `_mitochondrion` was a
+        kingdom of the tree, with every genus of such a label the tree lacked, `Dothideomycetes` among them); a
+        prokaryote's label is None."""
         if label in self._labels:
             return self._labels[label]
+        of = compartment(label)
         parts = {LABEL_RANKS[p[0]]: clean(p.split("__", 1)[1]) for p in label.split(";")
                  if "__" in p and p[:1] in LABEL_RANKS}
         if parts.get("species"):
             from .rrna import species_name  # noqa: PLC0415
             sp = species_name(parts.get("genus", ""), parts["species"].replace("_", " "))
             parts["species"] = species_text(sp) if sp and labels.is_species_name(sp) else ""
+        if of != "nuclear":
+            parts.pop("kingdom", None)
         named = [RANKS.index(r) for r, n in parts.items() if n]
-        if not named:
+        if not named or of is None:
             self._labels[label] = None
             return None
         deepest = max(named)
@@ -334,6 +355,9 @@ class Tree:
                                                            for _j, x in self.lineage(n)} & above))
                     break
         if anchor is None:
+            if of != "nuclear":
+                self._labels[label] = None
+                return None
             anchor = self.make(0, TOP, None, "eukaryome")
         node = anchor
         real = next((n for _i, n in reversed(self.lineage(anchor)) if not is_placeholder(n)), DOMAIN)
@@ -442,7 +466,9 @@ class Tree:
     def _by_name(self, ncbi, target, sp, at_species, names, add=True):
         """A taxon placed by its own name (place): a species by its name or a synonym, else by its genus' (the
         species added under it, unless not `add`: learn's, the genus node then); a genus by its name -> (node, how) or
-        (None, None)."""
+        (None, None). The genus of a species NCBI gives none is its name's first word, unless that is a taxon above it
+        (since 2026-12-24): Chaetothyriales sp. BF4 is of an order, whatever genus EUKARYOME has of that name. A clade of
+        no rank does not count: NCBI has the bryozoan genus Pherusella as one."""
         node, how = None, None
         if at_species:
             sci = ncbi.name.get(sp, "")
@@ -460,6 +486,9 @@ class Tree:
             genus = ids.get("genus")
             gname = ncbi.name.get(genus) if genus else ((ncbi.name.get(sp, "").split() or [""])[0]
                                                         if at_species else "")
+            if gname and not genus and gname in {ncbi.name.get(t) for t in ncbi.ancestors(sp)
+                                                 if ncbi.rank.get(t) not in ("species", "clade", "no rank")}:
+                gname = ""
             if gname and (at_species or genus == target):
                 found = self.best([n for n in self.by_key.get(labels.key(gname), ()) if n[0] == GENUS], ncbi,
                                   target, names)
@@ -638,7 +667,13 @@ def load(eukaryome_folder, version="2.1", names=NAMES, log=print):
     tree = Tree.from_classification(rows, version, xlsx, names)
     from . import sources  # noqa: PLC0415
     if os.path.isfile(os.path.join(eukaryome_folder, "General_EUK_longread_v2.1.fasta.gz")):
+        organelles = []  # after the nuclear reads, whose genera they may name (since 2026-12-24)
         for _acc, label, _seq in sources.eukaryome_long(eukaryome_folder):
+            if compartment(label) == "nuclear":
+                tree.place_label(label)
+            else:
+                organelles.append(label)
+        for label in organelles:
             tree.place_label(label)
     else:
         log("WARNING: no EUKARYOME long reads: EUKARYOME's taxonomy without its species")

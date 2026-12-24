@@ -1550,29 +1550,12 @@ def published_pass(opts, src_dir, ncbi):
         annotate_published(opts, published_reads(opts, src_dir, ncbi), ncbi, wait=False)
 
 
-# EUKARYOME's tags (its kingdom `k___<tag>`) of a record of no nucleus: an organelle's SSU, taken as an organelle gene;
-# a prokaryote's SSU and a pseudogene are left out (EUKARYOME 2.1's SSU set: 2,054 mitochondrion, 396 nucleomorph,
-# 248 plastid, 5 apicoplast, 1 chromatophore, 669 Bacteria, 188 Archaea, 7 pseudogene; its long reads mostly the same
-# ids)
-ORGANELLE_TAGS = {"k___mitochondrion": "mitochondrion", "k___plastid": "plastid", "k___nucleomorph": "nucleomorph",
-                  "k___Apicoplast": "plastid", "k___apicoplast": "plastid", "k___chromatophore": "plastid"}
-
-
-def eukaryome_kind(label):
-    """A EUKARYOME label's compartment: `nuclear`, an organelle (ORGANELLE_TAGS), or None (a prokaryote's SSU, a
-    pseudogene: left out)."""
-    k = label.split(";", 1)[0]
-    if not k.startswith("k___"):
-        return "nuclear"
-    return ORGANELLE_TAGS.get(k)
-
-
 def eukaryome_reads(src_dir):
     """EUKARYOME's records Eukore takes (since 2026-11-14, format 7: its SSU set beside its long reads) -> (nuclear
     [(id, label, sequence, which: long or SSU)], organelle [(id, label, sequence, organelle)]): every long read but
     those EUKARYOME marks of compromised quality, and every record of its SSU set but those and the 18S of a long read
-    taken (386,813 of its 407,694 EUK ids: the read is taken whole). A record of no nucleus (eukaryome_kind) is never a
-    nuclear one (until 2026-11-14 EUKARYOME 2.1's mitochondrial, plastid and nucleomorph long reads named by a genus or
+    taken (386,813 of its 407,694 EUK ids: the read is taken whole). A record of no nucleus (eukaryome.compartment) is never
+    a nuclear one (until 2026-11-14 EUKARYOME 2.1's mitochondrial, plastid and nucleomorph long reads named by a genus or
     species NCBI holds were taken as nuclear operon reads): its SSU set's SSU is taken as an organelle gene, a
     prokaryote's SSU or a pseudogene not at all."""
     nuclear, organelle = [], []
@@ -1581,7 +1564,7 @@ def eukaryome_reads(src_dir):
     taken = set()
     if long_:
         for acc, label, seq in sources.eukaryome_long(long_):
-            if acc not in bad and eukaryome_kind(label) == "nuclear":
+            if acc not in bad and eukaryome_mod.compartment(label) == "nuclear":
                 nuclear.append((acc, label, seq, "long"))
                 taken.add(acc)
     ssu = sources.ready(src_dir, "EUKARYOME_SSU")
@@ -1589,7 +1572,7 @@ def eukaryome_reads(src_dir):
         for acc, label, seq in sources.eukaryome_ssu(ssu):
             if acc in taken or acc in bad:
                 continue
-            kind = eukaryome_kind(label)
+            kind = eukaryome_mod.compartment(label)
             if kind == "nuclear":
                 nuclear.append((acc, label, seq, "SSU"))
             elif kind:
