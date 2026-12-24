@@ -89,7 +89,8 @@ TABLE_COLUMNS = prokaryote_screen.CONTIG_COLUMNS + COLUMNS
 RULE_KMERS, RULE_MARKERS = "gtdb_kmers", "markers"
 # The rule's version (its constants above, the search's settings, what it exempts): metadata/prokaryote_screened.tsv's
 # marker_screen of a genome it screened, by which protal skips its own screen of that genome (its scripts/
-# prokaryote_screen.py VERSION 1 is this rule's version 1). Raised with any change to what the rule flags.
+# prokaryote_screen.py is the same rule, its VERSION this number: change both). Raised with any change to what the rule
+# flags.
 # 1 (2026-12-20): new. 2 (2026-12-23): pass 2 of one order alone, not opened by a plastid's order nor by contigs with a
 # copy with introns; such a contig flagged where a GTDB isolate holds it.
 RULE_VERSION = 2
